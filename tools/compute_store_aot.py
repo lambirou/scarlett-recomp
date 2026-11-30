@@ -304,6 +304,28 @@ def gather_compare_hlsl(function):
 """
 
 
+def sample_cl_compare_hlsl(function):
+    """The comparison-sample helper for one SQ_TEX_DEPTH_COMPARE value.
+
+    The desktop model loads the selected red texel at the chosen mip and returns 0.0 or 1.0,
+    matching D3D's reference-first comparison direction (reference OP texel).
+    """
+    if function in (0, 7):
+        term = "0.0f" if function == 0 else "1.0f"
+    else:
+        op = ["<", "==", "<=", ">", "!=", ">="][function - 1]
+        term = f"(reference {op} depth ? 1.0f : 0.0f)"
+    return f"""uint image_sample_cl_compare_2d(float2 uv, int2 offset, uint mip, float reference) {{
+    uint width, height, levels;
+    imageData.GetDimensions(mip, width, height, levels);
+    int2 edge = int2(width, height) - 1;
+    int2 texel = clamp(int2(floor(uv * float2(width, height))) + offset, 0, edge);
+    float depth = imageData.Load(int3(texel, mip))[0];
+    return asuint({term});
+}}
+"""
+
+
 # Gather suffixes outside the explicit-LOD form. RDNA 2 section 8.2.5 orders the address as
 # offset, bias, comparison reference, U, V, LOD clamp; a suffix adds its operand in that order.
 GATHER_VARIANTS = {
@@ -320,6 +342,29 @@ GATHER_VARIANTS = {
     "_cl": {"clamp": True},
     "_cl_o": {"clamp": True, "offset": True},
 }
+# The eight non-depth sample forms with the LOD clamp. RDNA 2 section 8.2.5 orders the address
+# as offset, bias, comparison reference, U, V and LOD clamp; a suffix adds its operand in that order.
+SAMPLE_CL_VARIANTS = {
+    "_cl": {"clamp": True},
+    "_cl_o": {"clamp": True, "offset": True},
+    "_b_cl": {"bias": True, "clamp": True},
+    "_b_cl_o": {"bias": True, "clamp": True, "offset": True},
+    "_c_cl": {"compare": True, "clamp": True},
+    "_c_cl_o": {"compare": True, "clamp": True, "offset": True},
+    "_c_b_cl": {"compare": True, "bias": True, "clamp": True},
+    "_c_b_cl_o": {"compare": True, "bias": True, "clamp": True, "offset": True},
+}
+# The compute path has no derivative LOD, so the implicit LOD is zero. The clamp operand is the
+# sample path's minimum LOD, the bias is added before the clamp, and point mip filtering rounds to
+# nearest. The desktop model loads the selected texel (or compares its red channel) at that mip.
+SAMPLE_CL_HLSL = """uint4 image_sample_cl_2d(float2 uv, int2 offset, uint mip) {
+    uint width, height, levels;
+    imageData.GetDimensions(mip, width, height, levels);
+    int2 edge = int2(width, height) - 1;
+    int2 texel = clamp(int2(floor(uv * float2(width, height))) + offset, 0, edge);
+    return asuint(imageData.Load(int3(texel, mip)));
+}
+"""
 # Template operands are the old LDS word and the source VGPR, both HLSL uints.
 LDS_RMW = {
     "ds_add_u32": "({0} + {1})",
@@ -723,6 +768,17 @@ def gather_variant_float(word, form, label):
     if not math.isfinite(value):
         raise ValueError(f"{form} {label} must be finite")
     return value
+
+
+def check_sample_cl_sampler(words, mips, *, comparison):
+    """The pixel_aot.check_sample_clamp_sampler profile, with compare bits allowed for _c forms."""
+    w0, w1, w2, w3 = words
+    compare_mask = 0x7000 if comparison else 0
+    if ((w0 & ~compare_mask) != 0x12
+            or w1 & ~0x00fff000 or (w1 >> 12) < ((mips - 1) << 8)
+            or w2 != 0x04000000 or w3 != 0):
+        raise ValueError("Sample clamp requires a normalized clamp sampler with point XY/mip filters "
+                         "and no LOD modifiers")
 
 
 def alu_data_word(value):
@@ -1318,7 +1374,7 @@ def lower(instructions, group, *, table_reg, descriptor_offset=None, group_reg=N
           image_uav_mip=None, image_float_domain=None, buffer_float_domain=None, cpu="gfx1013", lds_bytes=0,
           lds_f32_mode=None, lds_f64_mode=None, mubuf_d16_xyz_mode=None,
           descriptor_format_constant=None, rsrc2=None, wave_size=None, load_format_constant=None, heap_view=None,
-          heap_store_view=None, gather_mips=None):
+          heap_store_view=None, gather_mips=None, sample_clamp_mips=None):
     """v0, v1 and v2 are local X, Y and Z; group_reg, group_reg_y and group_reg_z are the group IDs.
 
     rsrc2 is the program's COMPUTE_PGM_RSRC2. When given, it places the group IDs
@@ -1374,6 +1430,10 @@ def lower(instructions, group, *, table_reg, descriptor_offset=None, group_reg=N
     for one image_gather4_l or one bias, compare, LOD-clamp or offset gather variant (see GATHER_HLSL and
     GATHER_VARIANTS). The implicit-LOD variants require statically known lane-uniform coordinates, so the
     derivative LOD is zero; bias and clamp select the view mip and the clamp is the sample path's minimum LOD.
+    sample_clamp_mips declares the same view for one of the eight non-depth sample _cl forms (see
+    SAMPLE_CL_HLSL and SAMPLE_CL_VARIANTS). The sampler is the pixel path's minimum-LOD clamp profile,
+    the implicit LOD is zero, the bias is added before the clamp and point mip filtering rounds to nearest.
+    Non-comparison forms take full DMASK 0xf; comparison forms take red DMASK 0x1 and one destination VGPR.
     """
     dims = checked_group(group)
     if cpu not in ("gfx1013", "gfx1030"):
@@ -1476,10 +1536,20 @@ def lower(instructions, group, *, table_reg, descriptor_offset=None, group_reg=N
     if gather_mips is not None and (type(gather_mips) is not int or not 1 <= gather_mips <= 16
                                     or not rgba32_float_image or image_output or image_descriptor is None):
         raise ValueError("Gather requires a gfx1013 RGBA32 FLOAT image SRV at t0 with 1 to 16 visible mips")
+    if sample_clamp_mips is not None and (type(sample_clamp_mips) is not int
+                                          or not 1 <= sample_clamp_mips <= 16
+                                          or not rgba32_float_image or image_output or image_descriptor is None):
+        raise ValueError("Sample clamp requires a gfx1013 RGBA32 FLOAT image SRV at t0 with 1 to 16 visible mips")
+    if gather_mips is not None and sample_clamp_mips is not None:
+        raise ValueError("A program declares one gather or sample view")
     gather_steps = []
     gather_kind = None
     gather_comparison = None
     gather_expected = "image_gather4_l"
+    sample_steps = []
+    sample_kind = None
+    sample_comparison = None
+    sample_expected = "image_sample_cl"
     group_regs = {axis: reg for axis, reg in enumerate((group_reg, group_reg_y, group_reg_z)) if reg is not None}
     if (any(not 0 <= reg <= 105 or reg == table_reg for reg in group_regs.values())
             or len(set(group_regs.values())) != len(group_regs)):
@@ -3557,6 +3627,131 @@ def lower(instructions, group, *, table_reg, descriptor_offset=None, group_reg=N
             else:
                 raise ValueError(f"Unsupported gather form image_gather4{suffix}: only 2D image_gather4_l "
                                  "and the bias, compare and clamp variants are lowered")
+        elif (m := re.match(r"image_sample(\w*) ", line)) and m[1] in SAMPLE_CL_VARIANTS:
+            suffix = m[1]
+            flags = SAMPLE_CL_VARIANTS[suffix]
+            form = "image_sample" + suffix
+            comparison = bool(flags.get("compare"))
+            width = 2 + sum(bool(flags.get(key)) for key in ("offset", "bias", "compare", "clamp"))
+            m = re.fullmatch(rf"{form} (?P<dst>v\[\d+:\d+\]|v\d+), "
+                             r"v\[(?P<addr_first>\d+):(?P<addr_last>\d+)\], "
+                             r"s\[(?P<base>\d+):(?P<high>\d+)\], "
+                             r"s\[(?P<state_first>\d+):(?P<state_last>\d+)\] "
+                             r"dmask:0x(?P<mask>[0-9a-f]+) dim:SQ_RSRC_IMG_2D", line)
+            if m is None:
+                shape = "a single VGPR destination" if comparison else "contiguous VGPRs"
+                raise ValueError(f"Unsupported {form} form: requires {shape}, a 2D view "
+                                 "and no other modifier")
+            if sample_clamp_mips is None or guard_span is not None:
+                raise ValueError(f"{form} requires an unguarded lane and a declared sample view")
+            dst = m["dst"]
+            if comparison:
+                if int(m["mask"], 16) != 0x1:
+                    raise ValueError(f"{form} requires red DMASK 0x1 for a comparison sample")
+                if "[" in dst:
+                    raise ValueError(f"Unsupported {form} form: requires a single VGPR destination, "
+                                     "a 2D view and no other modifier")
+                dst_first = dst_last = int(dst[1:])
+            else:
+                if int(m["mask"], 16) != 0xf:
+                    raise ValueError(f"{form} requires full DMASK 0xf")
+                if "[" not in dst:
+                    raise ValueError(f"Unsupported {form} form: requires contiguous VGPRs, a 2D view "
+                                     "and no other modifier")
+                dst_first, dst_last = map(int, re.findall(r"\d+", dst))
+            addr_first, addr_last, base, high, state_first, state_last = map(
+                int, (m["addr_first"], m["addr_last"], m["base"], m["high"],
+                      m["state_first"], m["state_last"]))
+            if (dst_last != dst_first + (0 if comparison else 3) or dst_last > 255
+                    or addr_last != addr_first + width - 1 or addr_last > 255):
+                raise ValueError(f"Invalid {form} register range")
+            if high != base + 7 or base % 4 or pending.intersection(range(base, high + 1)):
+                raise ValueError("Unresolved image descriptor")
+            if tuple(scalar.get(base + index) for index in range(8)) != tuple(
+                    (("image", index // 4), index % 4) for index in range(8)):
+                raise ValueError("Unverified image descriptor")
+            words = [scalar.get(reg) if reg not in pending else None
+                     for reg in range(state_first, state_last + 1)]
+            if (state_last != state_first + 3 or state_first % 4 or state_last > 105
+                    or not all(isinstance(word, int) for word in words)):
+                raise ValueError(f"{form} requires a constant sampler")
+            check_sample_cl_sampler(words, sample_clamp_mips, comparison=comparison)
+            values = [vector.get(reg) for reg in range(addr_first, addr_last + 1)]
+            if any(value is None for value in values):
+                raise ValueError(f"Unverified {form} operands")
+            index = 0
+            offset = (0, 0)
+            if flags.get("offset"):
+                packed = values[index]
+                index += 1
+                if not isinstance(packed, int):
+                    raise ValueError(f"{form} requires a statically known packed offset")
+                try:
+                    offset = gather_offset(packed)
+                except ValueError as error:
+                    raise ValueError(f"{form}: {error}") from None
+            bias = None
+            if flags.get("bias"):
+                bias = gather_variant_float(values[index], form, "LOD bias")
+                index += 1
+                if not -16.0 <= bias <= 15.99:
+                    raise ValueError(f"{form} LOD bias must be in the HLSL range [-16, 15.99]")
+            reference = None
+            if comparison:
+                reference = values[index]
+                index += 1
+                if not is_word(reference):
+                    raise ValueError(f"Unverified {form} comparison reference")
+                if isinstance(reference, int):
+                    value = struct.unpack("<f", struct.pack("<I", reference))[0]
+                    if not math.isfinite(value) or not 0.0 <= value <= 1.0:
+                        raise ValueError(f"{form} comparison reference must be finite and in [0, 1]")
+            u, v = values[index], values[index + 1]
+            index += 2
+            if not (isinstance(u, int) and isinstance(v, int)):
+                # No derivative LOD exists in a compute program. A lane-dependent coordinate would
+                # need the native quad derivative, which this load-based model cannot express.
+                raise ValueError(f"{form} requires statically known lane-uniform coordinates")
+            clamp = None
+            if flags.get("clamp"):
+                clamp = gather_variant_float(values[index], form, "LOD clamp")
+                index += 1
+                if not 0.0 <= clamp <= sample_clamp_mips - 1:
+                    raise ValueError(f"{form} LOD clamp must be inside the view")
+            if index != len(values):
+                raise ValueError(f"Unverified {form} operands")
+            # The bias is added to the implicit LOD before the clamp; the sample _cl lowering
+            # follows the compiler's minimum-LOD mapping, and point mip filtering rounds to nearest.
+            lod = max(bias if bias is not None else 0.0, clamp)
+            level = min(sample_clamp_mips - 1, math.floor(lod + 0.5))
+            name = f"image_sample_{image_step_count}"
+            image_step_count += 1
+            coordinates = f"asfloat(uint2({hlsl_word(u)}, {hlsl_word(v)}))"
+            offset_arg = f"int2({offset[0]}, {offset[1]})"
+            if comparison:
+                if isinstance(reference, int):
+                    reference_arg = f"asfloat(0x{reference:08x}u)"
+                else:
+                    reference_arg = f"asfloat({hlsl_word(reference)})"
+                call = (f"image_sample_cl_compare_2d({name}_uv, {offset_arg}, {level}u, "
+                        f"{reference_arg})")
+                sample_kind = "compare"
+                sample_comparison = (words[0] >> 12) & 7
+            else:
+                call = f"image_sample_cl_2d({name}_uv, {offset_arg}, {level}u)"
+                sample_kind = "plain"
+            sample_expected = form
+            result_type = "uint" if comparison else "uint4"
+            staged_steps.append((None, f"    float2 {name}_uv = {coordinates};\n"
+                                       f"    {result_type} {name} = {call};"))
+            sample_steps.append(name)
+            if comparison:
+                vector.pop(dst_first, None)
+                loading[dst_first] = ("alu", name)
+            else:
+                for result_index, reg in enumerate(range(dst_first, dst_last + 1)):
+                    vector.pop(reg, None)
+                    loading[reg] = ("alu", f"{name}.{'xyzw'[result_index]}")
         elif m := re.fullmatch(r"image_(?P<kind>load|store|get_resinfo)(?P<mip>_mip)?(?P<packed>_pck(?:_sgn)?)? "
                                r"(?P<data>v\d+|v\[\d+:\d+\]), (?P<addr>v\d+|v\[\d+:\d+\]), "
                                r"s\[(?P<base>\d+):(?P<high>\d+)\] dmask:0x(?P<mask>[0-9a-f]+) "
@@ -4053,6 +4248,8 @@ def lower(instructions, group, *, table_reg, descriptor_offset=None, group_reg=N
         # A NaN or infinite coordinate has no established native result: publish nothing for that invocation.
         finite = " && ".join(f"all(isfinite({name}_uv))" for name in gather_steps)
         staged_steps.append((None, f"    if (!({finite})) return;"))
+    if sample_clamp_mips is not None and len(sample_steps) != 1:
+        raise ValueError(f"Expected one {sample_expected} for the declared sample view")
     if not stores:
         raise ValueError("Expected at least one observable store")
     if guard is not None and guard["label"] is not None and not guard["at_label"]:
@@ -4114,6 +4311,9 @@ def lower(instructions, group, *, table_reg, descriptor_offset=None, group_reg=N
             descriptor_hlsl += GATHER_OFFSET_HLSL
         else:
             descriptor_hlsl += GATHER_HLSL
+    if sample_steps:
+        descriptor_hlsl += (sample_cl_compare_hlsl(sample_comparison) if sample_kind == "compare"
+                            else SAMPLE_CL_HLSL)
     return (f"{cbuffer}{uav} outputData : register(u0);\n{descriptor_hlsl}"
             f"[numthreads({dims[0]},{dims[1]},{dims[2]})]\n"
             f"void main(uint3 tid : SV_DispatchThreadID{local}) {{\n{body}\n}}\n")
@@ -4187,6 +4387,8 @@ def main():
                              "64 (gfx1013 shared LDS only) for a group of up to 64 threads as one wave")
     parser.add_argument("--gather-mips", type=int,
                         help="Visible mip count of the matching native and desktop RGBA32 FLOAT 2D gather views")
+    parser.add_argument("--sample-clamp-mips", type=int,
+                        help="Visible mip count of the matching native and desktop RGBA32 FLOAT 2D sample views")
     args = parser.parse_args()
     if (args.descriptor_offset is None) == (args.image_uav_mip is None):
         parser.error("Choose either --descriptor-offset or --image-uav-mip")
@@ -4215,7 +4417,7 @@ def main():
                    descriptor_format_constant=args.descriptor_format_constant,
                    rsrc2=args.rsrc2, wave_size=args.wave_size, load_format_constant=args.load_format_constant,
                    heap_view=tuple(args.heap_view) if args.heap_view else None, heap_store_view=args.heap_store_view,
-                   gather_mips=args.gather_mips)
+                   gather_mips=args.gather_mips, sample_clamp_mips=args.sample_clamp_mips)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(source, encoding="ascii")
     print(json.dumps({"container_sha256": hashlib.sha256(blob).hexdigest(),

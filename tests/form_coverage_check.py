@@ -2233,8 +2233,8 @@ def check_f64_conversion_e64_forms():
         for op in pixel.CVT_F64_E64_OPS:
             assert ("VOP3", op) not in fc.gfx_forms(accepted - {op}, reference), (name, op)
 def check_gather4_variant_coverage():
-    """The twelve compute gather4 bias/compare/clamp/offset forms count from their own record; the sample
-    CL/O neighbours, the other gather forms and the BVH forms stay uncovered."""
+    """The twelve compute gather4 bias/compare/clamp/offset forms count from their own record; the
+    other gather forms, the sample forms and the BVH forms stay uncovered."""
     forms = {
         "image_gather4_b", "image_gather4_b_cl", "image_gather4_b_cl_o", "image_gather4_b_o",
         "image_gather4_c_b", "image_gather4_c_b_cl", "image_gather4_c_b_cl_o", "image_gather4_c_b_o",
@@ -2250,7 +2250,10 @@ def check_gather4_variant_coverage():
         ("MIMG", "image_gather4_l"), ("MIMG", "image_gather4_l_o"),
         ("MIMG", "image_gather4_lz"), ("MIMG", "image_gather4_lz_o"),
     } | {("MIMG", form) for _, form in gfx
-         if form.startswith("image_sample") and "_cl" in form}
+         if form.startswith("image_sample") and "_cl" in form
+         and form not in {"image_sample_cl", "image_sample_cl_o", "image_sample_b_cl",
+                          "image_sample_b_cl_o", "image_sample_c_cl", "image_sample_c_cl_o",
+                          "image_sample_c_b_cl", "image_sample_c_b_cl_o"}}
     neighbours |= {("MIMG", form) for _, form in gfx if form.startswith("image_bvh")}
     assert neighbours <= gfx and not neighbours & expected
     assert fc.gfx_forms(forms, gfx) == expected
@@ -2265,6 +2268,38 @@ def check_gather4_variant_coverage():
             assert measured["covered"] == 0, state
     assert not neighbours & fc.gfx_forms(forms, gfx)
     assert len(fc.gfx_forms(forms - {"image_gather4_b"}, gfx)) == 11
+
+
+def check_sample_cl_coverage():
+    """The eight non-depth compute sample _cl forms count from their own record; the depth _d_cl/_cd_cl
+    families, the plain and non-cl sample forms, and the BVH forms stay uncovered."""
+    forms = {
+        "image_sample_cl", "image_sample_cl_o", "image_sample_b_cl", "image_sample_b_cl_o",
+        "image_sample_c_cl", "image_sample_c_cl_o", "image_sample_c_b_cl", "image_sample_c_b_cl_o",
+    }
+    gfx = fc.load_reference("gfx1013.tsv")
+    expected = {("MIMG", form) for form in forms}
+    assert len(expected) == 8 and expected <= gfx
+    neighbours = {("MIMG", form) for _, form in gfx
+                  if form.startswith("image_sample") and form not in forms}
+    neighbours |= {("MIMG", form) for _, form in gfx if form.startswith("image_bvh")}
+    assert neighbours <= gfx and not neighbours & expected
+    # The depth _d_cl/_cd_cl and _g16 families are neighbours, not part of this slice.
+    depth = {("MIMG", form) for _, form in gfx
+             if form.startswith("image_sample") and ("_d_cl" in form or "_cd_cl" in form)}
+    assert depth and depth <= neighbours
+    assert fc.gfx_forms(forms, gfx) == expected
+    test = "compute_store_aot_gfx1013_sample_cl_warp"
+    with tempfile.TemporaryDirectory() as tmp:
+        root = sample_repo(tmp, {})
+        passed = fc.measure({test: "pass"}, root, {test: forms})["gfx1013"]
+        assert passed["covered"] == 8 and passed["fixture_forms_not_in_reference"] == []
+        for state in ("fail", "skip", "absent"):
+            results = {} if state == "absent" else {test: state}
+            measured = fc.measure(results, root, {test: forms})["gfx1013"]
+            assert measured["covered"] == 0, state
+    assert not neighbours & fc.gfx_forms(forms, gfx)
+    assert len(fc.gfx_forms(forms - {"image_sample_cl"}, gfx)) == 7
 
 
 def check_ds_src2_coverage():
@@ -2607,6 +2642,7 @@ if __name__ == "__main__":
     check_mullit_coverage()
     check_f16_pack_cndmask_forms()
     check_gather4_variant_coverage()
+    check_sample_cl_coverage()
     check_ds_src2_coverage()
     check_smem_atomic_forms()
     check_f64_minmax_ldexp_forms()

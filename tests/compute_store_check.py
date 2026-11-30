@@ -10563,6 +10563,388 @@ def gather4_variant_draw(directory, compiler, renderer, backend):
     return 0
 
 
+SAMPLE_CL_FORMS = (
+    "image_sample_cl", "image_sample_cl_o", "image_sample_b_cl", "image_sample_b_cl_o",
+    "image_sample_c_cl", "image_sample_c_cl_o", "image_sample_c_b_cl", "image_sample_c_b_cl_o",
+)
+SAMPLE_CL_GROUP = (8, 8, 1)
+SAMPLE_CL_WIDTH, SAMPLE_CL_HEIGHT = 32, 8
+SAMPLE_CL_BINDING = dict(table_reg=7, descriptor_offset=0x30, group_reg=10, group_reg_y=11,
+                         stride=128, image_descriptor=0x40, image_format="R32G32B32A32_FLOAT",
+                         cpu="gfx1013", sample_clamp_mips=3)
+# Sampler words of the pixel_aot sample-clamp profile: normalized clamp-to-edge, MIN_LOD 0,
+# MAX_LOD 2, point XY and mip, no LOD bias. Comparison forms OR their function into word 0.
+SAMPLE_CL_SAMPLER = (0x12, 0x200000, 0x04000000, 0)
+SAMPLE_CL_COMPARE_OPS = {1: operator.lt, 2: operator.eq, 3: operator.le,
+                         4: operator.gt, 5: operator.ne, 6: operator.ge}
+
+
+def sample_cl_float_bits(value):
+    return struct.unpack("<I", struct.pack("<f", value))[0]
+
+
+def sample_cl_word_float(word):
+    return struct.unpack("<f", struct.pack("<I", word))[0]
+
+
+def sample_cl_level(bias, clamp, mips):
+    """The sample _cl model: max(bias, minimum LOD), then point-mip rounding to nearest."""
+    lod = max(bias if bias is not None else 0.0, clamp if clamp is not None else 0.0)
+    return min(mips - 1, math.floor(lod + 0.5))
+
+
+def sample_cl_case(name, form, *, dmask=0xf, first=0, mips=3, bias=None, clamp=None,
+                   offset=None, reference=None, compare=None, tx=0, ty=0):
+    level = sample_cl_level(bias, clamp, mips)
+    width, height = (SAMPLE_CL_WIDTH >> first) >> level, (SAMPLE_CL_HEIGHT >> first) >> level
+    assert 0 <= tx < width and 0 <= ty < height, (name, tx, ty, width, height)
+    return dict(name=name, form=form, dmask=dmask, first=first, mips=mips, bias=bias, clamp=clamp,
+                offset=offset, reference=reference, compare=compare, tx=tx, ty=ty)
+
+
+SAMPLE_CL_CASES = (
+    # Clamp-only rows, including a view that starts at resource mip 1.
+    sample_cl_case("cl_lod1_red", "image_sample_cl", clamp=1.0, tx=2, ty=1),
+    sample_cl_case("cl_lod2_blue", "image_sample_cl", clamp=2.0, tx=2, ty=1),
+    sample_cl_case("cl_view1_lod0", "image_sample_cl", first=1, mips=2, clamp=0.0, tx=1, ty=0),
+    # Offsets, including both clamped edges at a selected mip.
+    sample_cl_case("cl_o_left_bottom", "image_sample_cl_o", clamp=2.0, offset=(-1, -1), tx=0, ty=0),
+    sample_cl_case("cl_o_right_bottom", "image_sample_cl_o", clamp=1.0, offset=(1, 1), tx=15, ty=3),
+    # Bias rows, including a fractional bias and a bias above the clamp.
+    sample_cl_case("b_cl_lod1", "image_sample_b_cl", bias=1.0, clamp=0.0, tx=3, ty=1),
+    sample_cl_case("b_cl_bias_rounds", "image_sample_b_cl", bias=1.5, clamp=0.0, tx=1, ty=0),
+    sample_cl_case("b_cl_bias_above_clamp", "image_sample_b_cl", bias=2.0, clamp=1.0, tx=3, ty=0),
+    sample_cl_case("b_cl_o_edge", "image_sample_b_cl_o", bias=-1.0, clamp=1.0, offset=(1, -1),
+                   tx=0, ty=0),
+    # Comparison rows: LESS, EQUAL and GREATER, with a reference in [0, 1].
+    sample_cl_case("c_cl_less", "image_sample_c_cl", dmask=0x1, clamp=2.0, reference=0.5,
+                   compare=1, tx=4, ty=1),
+    sample_cl_case("c_cl_equal", "image_sample_c_cl", dmask=0x1, clamp=1.0, reference=0.5,
+                   compare=2, tx=4, ty=2),
+    sample_cl_case("c_cl_o_edge", "image_sample_c_cl_o", dmask=0x1, clamp=2.0, offset=(-1, 1),
+                   reference=0.5, compare=1, tx=0, ty=1),
+    sample_cl_case("c_cl_o_right", "image_sample_c_cl_o", dmask=0x1, clamp=1.0, offset=(1, 1),
+                   reference=0.5, compare=1, tx=15, ty=3),
+    sample_cl_case("c_b_cl_less", "image_sample_c_b_cl", dmask=0x1, bias=1.0, clamp=0.0,
+                   reference=0.5, compare=1, tx=4, ty=3),
+    sample_cl_case("c_b_cl_equal", "image_sample_c_b_cl", dmask=0x1, bias=1.5, clamp=0.0,
+                   reference=0.5, compare=2, tx=1, ty=0),
+    sample_cl_case("c_b_cl_o_edge", "image_sample_c_b_cl_o", dmask=0x1, bias=0.0, clamp=2.0,
+                   offset=(-1, -1), reference=0.5, compare=1, tx=0, ty=0),
+    sample_cl_case("c_b_cl_o_lod1", "image_sample_c_b_cl_o", dmask=0x1, bias=1.0, clamp=0.0,
+                   offset=(1, 1), reference=0.5, compare=4, tx=1, ty=2),
+)
+
+
+def sample_cl_program(case):
+    compare = case["compare"]
+    sampler = (SAMPLE_CL_SAMPLER[0] | ((compare or 0) << 12), *SAMPLE_CL_SAMPLER[1:])
+    lines = [
+        "s_mov_b32 s12, s7", "s_mov_b32 s13, 0",
+        "s_load_dwordx4 s[20:23], s[12:13], 0x30",
+        "s_load_dwordx8 s[24:31], s[12:13], 0x40",
+        f"s_mov_b32 s32, {sampler[0]:#x}", f"s_mov_b32 s33, {sampler[1]:#x}",
+        f"s_mov_b32 s34, {sampler[2]:#x}", f"s_mov_b32 s35, {sampler[3]}",
+        "v_lshl_add_u32 v8, s10, 3, v0",
+        "v_lshl_add_u32 v9, s11, 3, v1",
+    ]
+    operands = (case["bias"], case["clamp"])
+    level = (sample_cl_level(case["bias"], case["clamp"], case["mips"])
+             if all(value is None or math.isfinite(value) for value in operands) else 0)
+    width = (SAMPLE_CL_WIDTH >> case["first"]) >> level
+    height = (SAMPLE_CL_HEIGHT >> case["first"]) >> level
+    bits = []
+    if case["offset"] is not None:
+        x, y = case["offset"]
+        bits.append((x & 63) | ((y & 63) << 8))
+    if case["bias"] is not None:
+        bits.append(sample_cl_float_bits(case["bias"]))
+    if case["reference"] is not None:
+        bits.append(sample_cl_float_bits(case["reference"]))
+    bits += [sample_cl_float_bits((case["tx"] + 0.5) / width),
+             sample_cl_float_bits((case["ty"] + 0.5) / height)]
+    if case["clamp"] is not None:
+        bits.append(sample_cl_float_bits(case["clamp"]))
+    for index, word in enumerate(bits):
+        lines.append(f"v_mov_b32_e32 v{20 + index}, 0x{word:08x}")
+    destination = "v14" if case["dmask"] == 0x1 else "v[14:17]"
+    store = "buffer_store_dword" if case["dmask"] == 0x1 else "buffer_store_dwordx4"
+    lines += [
+        "s_waitcnt lgkmcnt(0)",
+        f"{case['form']} {destination}, v[20:{19 + len(bits)}], s[24:31], s[32:35] "
+        f"dmask:0x{case['dmask']:x} dim:SQ_RSRC_IMG_2D",
+        "v_mov_b32_e32 v12, v9",
+        "v_lshlrev_b32_e32 v13, 4, v8",
+        "s_waitcnt vmcnt(0)",
+        f"{store} {destination}, v[12:13], s[20:23], 0 idxen offen",
+        "s_endpgm",
+    ]
+    return lines
+
+
+def sample_cl_texel(mip, x, y, channel, compare):
+    if compare and channel == 0:
+        return sample_cl_float_bits((0.25, 0.5, 0.75)[(mip * 5 + x * 3 + y) % 3])
+    return 0x3F000000 + mip * 0x100000 + y * 0x1000 + x * 0x20 + channel * 2
+
+
+def sample_cl_texture(compare):
+    return [sample_cl_texel(mip, x, y, channel, compare)
+            for mip in range(3) for y in range(SAMPLE_CL_HEIGHT >> mip)
+            for x in range(SAMPLE_CL_WIDTH >> mip) for channel in range(4)]
+
+
+def sample_cl_words(case, *, level=None, offset=None, compare=None):
+    """Independent CPU model: every invocation samples the same lane-uniform texel."""
+    nominal = sample_cl_level(case["bias"], case["clamp"], case["mips"])
+    first = case["first"]
+    uv_width = (SAMPLE_CL_WIDTH >> first) >> nominal
+    uv_height = (SAMPLE_CL_HEIGHT >> first) >> nominal
+    u = sample_cl_word_float(sample_cl_float_bits((case["tx"] + 0.5) / uv_width))
+    v = sample_cl_word_float(sample_cl_float_bits((case["ty"] + 0.5) / uv_height))
+    level = nominal if level is None else level
+    width, height = (SAMPLE_CL_WIDTH >> first) >> level, (SAMPLE_CL_HEIGHT >> first) >> level
+    offset = case["offset"] if offset is None else offset
+    offset = offset or (0, 0)
+    scaled_u = struct.unpack("<f", struct.pack("<f", u * width))[0]
+    scaled_v = struct.unpack("<f", struct.pack("<f", v * height))[0]
+    x = min(max(math.floor(scaled_u) + offset[0], 0), width - 1)
+    y = min(max(math.floor(scaled_v) + offset[1], 0), height - 1)
+    compare = case["compare"] if compare is None else compare
+    words = [SENTINEL] * 320
+    for lane_y in range(8):
+        for lane_x in range(8):
+            base = lane_y * 32 + lane_x * 4
+            if compare is None:
+                for channel in range(4):
+                    words[base + channel] = sample_cl_texel(first + level, x, y, channel, False)
+            else:
+                depth = sample_cl_word_float(sample_cl_texel(first + level, x, y, 0, True))
+                hit = compare == 7 or (compare != 0 and SAMPLE_CL_COMPARE_OPS[compare](
+                    case["reference"], depth))
+                words[base] = sample_cl_float_bits(1.0 if hit else 0.0)
+    return words
+
+
+def sample_cl_binding(case):
+    return SAMPLE_CL_BINDING | {"sample_clamp_mips": case["mips"]}
+
+
+def sample_cl_first_mismatch(expected, actual):
+    word = next(index for index, (want, got) in enumerate(zip(expected, actual)) if want != got)
+    return f"word={word} expected={expected[word]:08x} actual={actual[word]:08x}"
+
+
+def sample_cl_variant_controls():
+    accepted = set()
+    for case in SAMPLE_CL_CASES:
+        lines = sample_cl_program(case)
+        source = aot.lower(lines, SAMPLE_CL_GROUP, **sample_cl_binding(case))
+        level = sample_cl_level(case["bias"], case["clamp"], case["mips"])
+        offset = case["offset"] or (0, 0)
+        if case["compare"] is not None:
+            call = (f"image_sample_cl_compare_2d(image_sample_0_uv, int2({offset[0]}, {offset[1]}), "
+                    f"{level}u, asfloat(0x{sample_cl_float_bits(case['reference']):08x}u));")
+            assert call in source, (case["name"], source)
+            assert aot.sample_cl_compare_hlsl(case["compare"]) in source, case["name"]
+            assert "image_sample_cl_2d(" not in source, case["name"]
+        else:
+            call = (f"image_sample_cl_2d(image_sample_0_uv, int2({offset[0]}, {offset[1]}), "
+                    f"{level}u);")
+            assert call in source, (case["name"], source)
+            assert aot.SAMPLE_CL_HLSL in source, case["name"]
+            assert "image_sample_cl_compare_2d" not in source, case["name"]
+        accepted.add(case["form"])
+    assert accepted == set(SAMPLE_CL_FORMS), sorted(set(SAMPLE_CL_FORMS) - accepted)
+    for case in SAMPLE_CL_CASES:
+        lines = sample_cl_program(case)
+        assert sum(line.startswith(case["form"] + " ") for line in lines) == 1
+    base = SAMPLE_CL_CASES[0]
+    base_lines = sample_cl_program(base)
+    base_binding = sample_cl_binding(base)
+    sample = next(line for line in base_lines if line.startswith(base["form"] + " "))
+
+    # The other sample suffixes, including the depth _d_cl/_cd_cl and _g16 families, fall through to
+    # the generic refusal, which names the offending line.
+    for suffix in ("", "_o", "_b", "_b_o", "_c", "_c_o", "_c_b", "_c_b_o", "_l", "_l_o",
+                   "_lz", "_lz_o", "_d_cl", "_d_cl_o", "_cd_cl", "_cd_cl_o", "_c_d_cl",
+                   "_c_d_cl_o", "_c_cd_cl", "_c_cd_cl_o", "_d_g16", "_d_cl_g16", "_cd_g16"):
+        form = "image_sample" + suffix
+        replacement = sample.replace(base["form"], form, 1)
+        rejects("Unsupported compute instruction", aot.lower,
+                [replacement if line == sample else line for line in base_lines],
+                SAMPLE_CL_GROUP, **base_binding)
+    for dmask in (0x0, 0x3, 0x7):
+        rejects("requires full DMASK 0xf", aot.lower, sample_cl_program(
+            base | {"dmask": dmask}), SAMPLE_CL_GROUP, **base_binding)
+    for case in (c for c in SAMPLE_CL_CASES if c["compare"] is not None):
+        for dmask in (0x2, 0x3, 0xf):
+            rejects("requires red DMASK 0x1 for a comparison sample", aot.lower,
+                    sample_cl_program(case | {"dmask": dmask}), SAMPLE_CL_GROUP,
+                    **sample_cl_binding(case))
+        break
+    rejects("Unsupported image_sample_cl form", aot.lower,
+            variant(base_lines, (sample, sample.replace("v[14:17]", "v14", 1))), SAMPLE_CL_GROUP,
+            **base_binding)
+    compare_case = next(c for c in SAMPLE_CL_CASES if c["compare"] is not None)
+    compare_line = next(line for line in sample_cl_program(compare_case)
+                        if line.startswith(compare_case["form"] + " "))
+    rejects("Unsupported image_sample_c_cl form", aot.lower,
+            variant(sample_cl_program(compare_case),
+                    (compare_line, compare_line.replace("v14", "v[14:17]", 1))),
+            SAMPLE_CL_GROUP, **sample_cl_binding(compare_case))
+    for old, new, message in (
+        (sample, sample.replace("v[14:17]", "v[14:16]", 1), "Invalid image_sample_cl register range"),
+        (sample, sample.replace("v[14:17]", "v[14:18]", 1), "Invalid image_sample_cl register range"),
+        (sample, sample.replace("v[14:17]", "v[256:259]", 1), "Invalid image_sample_cl register range"),
+        ("v[20:22]", "v[20:23]", "Invalid image_sample_cl register range"),
+        ("v[20:22]", "v[20:21]", "Invalid image_sample_cl register range"),
+    ):
+        rejects(message, aot.lower, variant(base_lines, (old, new)), SAMPLE_CL_GROUP, **base_binding)
+    without_view = {key: value for key, value in SAMPLE_CL_BINDING.items()
+                    if key != "sample_clamp_mips"}
+    rejects("requires an unguarded lane and a declared sample view", aot.lower, base_lines,
+            SAMPLE_CL_GROUP, **without_view)
+    guarded = base_lines.index("s_waitcnt lgkmcnt(0)")
+    rejects("requires an unguarded lane and a declared sample view", aot.lower,
+            base_lines[:guarded] + ["v_cmp_gt_u32_e32 vcc_lo, 4, v8",
+                                    "s_and_saveexec_b32 s40, vcc_lo"] + base_lines[guarded:],
+            SAMPLE_CL_GROUP, **base_binding)
+    for old, new, message in (
+        ("s_mov_b32 s32, 0x12", "s_mov_b32 s32, 0", "Sample clamp requires"),
+        ("s_mov_b32 s33, 0x200000", "s_mov_b32 s33, 0x100000", "Sample clamp requires"),
+        ("s_mov_b32 s33, 0x200000", "s_mov_b32 s33, 0x200001", "Sample clamp requires"),
+        ("s_mov_b32 s34, 0x4000000", "s_mov_b32 s34, 0x4500000", "Sample clamp requires"),
+        ("s_mov_b32 s35, 0", "s_mov_b32 s35, 1", "Sample clamp requires"),
+        ("s[32:35] dmask", "s[32:34] dmask", "requires a constant sampler"),
+        ("s_mov_b32 s35, 0", "", "requires a constant sampler"),
+        ("s[24:31], s[32:35]", "s[26:33], s[32:35]", "Unresolved image descriptor"),
+        ("s[24:31], s[32:35]", "s[28:35], s[32:35]", "Unverified image descriptor"),
+        ("s_waitcnt lgkmcnt(0)", "", "Unresolved image descriptor"),
+        ("s_waitcnt vmcnt(0)", "", "before s_waitcnt vmcnt(0)"),
+    ):
+        rejects(message, aot.lower, variant(base_lines, (old, new)), SAMPLE_CL_GROUP, **base_binding)
+    # Bias, clamp, offset, reference and coordinate rules the load model cannot express stay explicit.
+    bias_case = next(c for c in SAMPLE_CL_CASES if c["form"] == "image_sample_b_cl")
+    for bias, message in ((float("nan"), "LOD bias must be finite"),
+                          (float("inf"), "LOD bias must be finite"),
+                          (16.0, "LOD bias must be in the HLSL range"),
+                          (-17.0, "LOD bias must be in the HLSL range")):
+        rejects(message, aot.lower, sample_cl_program(bias_case | {"bias": bias}),
+                SAMPLE_CL_GROUP, **sample_cl_binding(bias_case))
+    bias_line = next(line for line in sample_cl_program(bias_case)
+                     if line.startswith("v_mov_b32_e32 v20"))
+    rejects("LOD bias must be a statically known float", aot.lower,
+            variant(sample_cl_program(bias_case), (bias_line, "v_mov_b32_e32 v20, v8")),
+            SAMPLE_CL_GROUP, **sample_cl_binding(bias_case))
+    clamp_case = next(c for c in SAMPLE_CL_CASES if c["form"] == "image_sample_cl" and c["clamp"] == 2.0)
+    for clamp, message in ((-1.0, "LOD clamp must be inside the view"),
+                           (3.0, "LOD clamp must be inside the view"),
+                           (float("nan"), "LOD clamp must be finite")):
+        rejects(message, aot.lower, sample_cl_program(clamp_case | {"clamp": clamp}),
+                SAMPLE_CL_GROUP, **sample_cl_binding(clamp_case))
+    offset_case = next(c for c in SAMPLE_CL_CASES if c["form"] == "image_sample_cl_o")
+    noncanonical = [line.replace("v_mov_b32_e32 v20, 0x00003f3f", "v_mov_b32_e32 v20, 0x00004040")
+                    for line in sample_cl_program(offset_case)]
+    rejects("static packed XY offset", aot.lower, noncanonical, SAMPLE_CL_GROUP,
+            **sample_cl_binding(offset_case))
+    offset_line = next(line for line in sample_cl_program(offset_case)
+                       if line.startswith("v_mov_b32_e32 v20"))
+    rejects("statically known packed offset", aot.lower,
+            variant(sample_cl_program(offset_case), (offset_line, "v_mov_b32_e32 v20, v8")),
+            SAMPLE_CL_GROUP, **sample_cl_binding(offset_case))
+    compare_case = next(c for c in SAMPLE_CL_CASES if c["form"] == "image_sample_c_cl")
+    for reference, message in ((1.5, "comparison reference must be finite and in [0, 1]"),
+                               (float("nan"), "comparison reference must be finite and in [0, 1]")):
+        rejects(message, aot.lower, sample_cl_program(compare_case | {"reference": reference}),
+                SAMPLE_CL_GROUP, **sample_cl_binding(compare_case))
+    coordinate = next(line for line in base_lines if line.startswith("v_mov_b32_e32 v20"))
+    rejects("statically known lane-uniform coordinates", aot.lower,
+            variant(base_lines, (coordinate, "v_mov_b32_e32 v20, v8")),
+            SAMPLE_CL_GROUP, **base_binding)
+    # A second sample is refused by the declared single-sample view.
+    second = sample.replace("v[14:17]", "v[28:31]", 1)
+    rejects("Expected one image_sample_cl", aot.lower,
+            base_lines[:base_lines.index(sample) + 1] + [second]
+            + base_lines[base_lines.index(sample) + 1:], SAMPLE_CL_GROUP, **base_binding)
+    message = "Sample clamp requires a gfx1013 RGBA32 FLOAT image SRV at t0 with 1 to 16 visible mips"
+    for change in ({"sample_clamp_mips": 0}, {"sample_clamp_mips": 17},
+                   {"sample_clamp_mips": True}, {"sample_clamp_mips": 2.0},
+                   {"image_format": "R32G32B32A32_UINT"}):
+        rejects(message, aot.lower, base_lines, SAMPLE_CL_GROUP,
+                **(SAMPLE_CL_BINDING | change))
+    rejects("A program declares one gather or sample view", aot.lower, base_lines,
+            SAMPLE_CL_GROUP, **(SAMPLE_CL_BINDING | {"gather_mips": 3}))
+    print("sample CL variant controls passed", flush=True)
+
+
+def sample_cl_variant_draw(directory, compiler, renderer, backend):
+    sample_cl_variant_controls()
+    for case in SAMPLE_CL_CASES:
+        src, cso, reference = (directory / f"{case['name']}.{ext}" for ext in ("hlsl", "cso", "case"))
+        source = aot.lower(sample_cl_program(case), SAMPLE_CL_GROUP, **sample_cl_binding(case))
+        src.write_text(source, encoding="ascii")
+        subprocess.run([compiler, "-T", "cs_6_0", "-E", "main", "-Fo", cso, src], check=True)
+        expected = sample_cl_words(case)
+        assert expected.count(SENTINEL) == (256 if case["compare"] is not None else 64), case["name"]
+        flags = GATHER4_FLOAT_TEXTURE_FLAG | (GATHER4_VIEW_MIP1_FLAG if case["first"] else 0)
+        payload = expected + sample_cl_texture(case["compare"] is not None)
+        reference.write_bytes(struct.pack(f"<I{len(payload)}I", 1 | flags, *payload))
+        result = subprocess.run([renderer, backend, "--compute-texture-case", cso, reference],
+                                capture_output=True, text=True, timeout=30)
+        print(f"{case['name']}:\n{result.stdout}{result.stderr}", end="", flush=True)
+        if result.returncode == 77:
+            return 77
+        assert result.returncode == 0 and "compared_words=320 mismatches=0" in result.stdout, case["name"]
+        if "debug_layer=enabled" in result.stdout:
+            assert "debug_errors=0 debug_warnings=0" in result.stdout, case["name"]
+    # Four output-sensitivity mutations, each compared with its own CPU prediction.
+    mutations = (
+        ("LOD clamp dropped", next(c for c in SAMPLE_CL_CASES if c["name"] == "cl_lod2_blue"),
+         dict(level=0)),
+        ("bias ignored", next(c for c in SAMPLE_CL_CASES if c["name"] == "b_cl_lod1"),
+         dict(level=0)),
+        ("offset axis swapped", next(c for c in SAMPLE_CL_CASES if c["name"] == "b_cl_o_edge"),
+         dict(offset="swap")),
+        ("comparison inverted", next(c for c in SAMPLE_CL_CASES if c["name"] == "c_cl_less"),
+         dict(compare=4)),
+    )
+    for name, case, change in mutations:
+        source = aot.lower(sample_cl_program(case), SAMPLE_CL_GROUP, **sample_cl_binding(case))
+        level = sample_cl_level(case["bias"], case["clamp"], case["mips"])
+        if name in ("LOD clamp dropped", "bias ignored"):
+            old, new = f", {level}u);", ", 0u);"
+        elif name == "offset axis swapped":
+            x, y = case["offset"]
+            old, new = f"int2({x}, {y})", f"int2({y}, {x})"
+        else:
+            old, new = "reference < depth", "reference > depth"
+        mutated = source.replace(old, new)
+        assert mutated != source, name
+        src, cso, reference = (directory / f"mutant_{name.replace(' ', '_')}.{ext}"
+                               for ext in ("hlsl", "cso", "case"))
+        src.write_text(mutated, encoding="ascii")
+        subprocess.run([compiler, "-T", "cs_6_0", "-E", "main", "-Fo", cso, src], check=True)
+        expected = sample_cl_words(case)
+        if change.get("offset") == "swap":
+            change = dict(offset=(case["offset"][1], case["offset"][0]))
+        wrong = sample_cl_words(case, **change)
+        flags = GATHER4_FLOAT_TEXTURE_FLAG | (GATHER4_VIEW_MIP1_FLAG if case["first"] else 0)
+        payload = expected + sample_cl_texture(case["compare"] is not None)
+        reference.write_bytes(struct.pack(f"<I{len(payload)}I", 1 | flags, *payload))
+        result = subprocess.run([renderer, backend, "--compute-texture-case", cso, reference],
+                                capture_output=True, text=True, timeout=30)
+        print(f"mutant {name}:\n{result.stdout}{result.stderr}", end="", flush=True)
+        assert result.returncode == 1, name
+        mismatch = sample_cl_first_mismatch(expected, wrong)
+        assert mismatch in result.stderr, (name, mismatch, result.stderr)
+    if record := os.environ.get("FORM_COVERAGE_RECORD"):
+        path = Path(record)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("".join(f"{form}\n" for form in SAMPLE_CL_FORMS), encoding="utf-8")
+    return 0
+
+
 def read_words(name, groups, bound):
     """Independent expected readback: each lane under the bound copies its source word."""
     words = [SENTINEL] * 320
@@ -11835,6 +12217,7 @@ if __name__ == "__main__":
                  "draw-mimg-load": mimg_load_draw,
                  "draw-mimg-mip": mimg_mip_draw,
                  "draw-mimg-gather4": gather4_variant_draw,
+                 "draw-mimg-sample-cl": sample_cl_variant_draw,
                  "draw-mimg-resinfo": mimg_resinfo_draw,
                  "draw-mimg-packed": mimg_packed_draw,
                  "draw-mimg-store": mimg_store_draw,

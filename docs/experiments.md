@@ -5264,6 +5264,63 @@ physical device with a debug layer, an `llvm-mc` round trip on this host, fracti
 outside the sampled rounding cases, and the ISA's upper-bound wording for
 `_CL` remain outside the measured result.
 
+### gfx1013 implicit-LOD sample CL variants
+
+The gfx1013 compute profile lowers the eight non-depth MIMG sample forms
+`image_sample_cl`, `_cl_o`, `_b_cl`, `_b_cl_o`, `_c_cl`, `_c_cl_o`,
+`_c_b_cl` and `_c_b_cl_o`. They keep the `R32G32B32A32_FLOAT` SRV at `t0`,
+the intact eight-word descriptor and the constant four-word sampler that the
+pixel path's minimum-LOD clamp profile accepts (`check_sample_cl_sampler`:
+normalized clamp-to-edge, point XY and mip, MIN_LOD 0, MAX_LOD at or above
+the last visible mip, zero LOD bias; comparison forms OR their function into
+word 0). `--sample-clamp-mips` declares the visible mip count (1 to 16). RDNA
+2 section 8.2.5 orders the address as packed offset, bias, comparison
+reference, U, V and LOD clamp. The compute derivative LOD is zero; the bias
+is added before the clamp, the clamp is the sample path's minimum LOD, and
+point mip filtering rounds to nearest. The desktop model loads the selected
+texel (or compares its red channel) at that mip. Offsets use the signed
+six-bit X/Y packing and clamp at the final texel. Non-comparison forms take
+full DMASK 0xf and four destination VGPRs; comparison forms take red
+`dmask:0x1`, one destination VGPR and a reference in `[0, 1]`. Coordinates,
+offset, bias, reference and clamp must be statically known, so a
+lane-dependent operand is refused. A missing `--sample-clamp-mips`, a guarded
+lane, a second sample, altered descriptor or sampler words, non-finite or
+out-of-range operands and every other sample suffix (the plain/bias/compare/
+offset forms without `_cl`, the depth `_d_cl`/`_cd_cl`/`_g16` families and
+`_l`/`_lz`) are refused with their own message. The depth and BVH forms stay
+uncovered.
+
+Sixteen source-built cases cover every form at texel centres, including
+positive, negative and fractional bias rows, minimum-LOD rows, a view that
+starts at resource mip 1, both clamped edges, and LESS/EQUAL/GREATER
+comparison rows. Four output-sensitivity mutants must fail at the first word
+their own model predicts: dropping a LOD clamp (word 0), dropping a bias
+(word 0), swapping the offset axes (word 0) and inverting the comparison
+(word 0). The draw binds a 32x8 RGBA32 FLOAT view of three mips (or two mips
+from resource mip 1) and uses `DXC cs_6_0`.
+
+```powershell
+cmake --preset dev -DINTAKE_PYTHON=C:/Users/rolandedi/dev/labs/xbox-recomp/Xbox2Windows/out/pe-env/Scripts/python.exe
+cmake --build --preset dev --target offscreen_check -j 4
+ctest --preset dev --no-tests=error -j 1 -R '^compute_store_aot_gfx1013_sample_cl_(warp|hardware)$' -V
+python -B tests/form_coverage_check.py
+ctest --preset dev --no-tests=error -j 1 -R '^(compute_store_aot_gfx1013_sample_cl|compute_store_aot_gfx1013_gather4_l|compute_store_aot_gfx1013_gather4_variants)_warp$' --output-junit out/coverage-sample-cl.xml
+python tools/form_coverage.py out/build/dev/out/coverage-sample-cl.xml --records out/build/dev/form_coverage
+```
+
+On Windows 11 build 26300, WARP (Microsoft Basic Render Driver
+10.0.26100.10068) passed all 16 cases and caught all four mutants in 7.57 s;
+the AMD Radeon RX 9060 XT (driver 32.0.32029.2010) passed the same matrix in
+9.77 s. Both runs reported `debug_layer=unavailable` and no test skipped. A
+combined JUnit run of `compute_store_aot_gfx1013_gather4_l_warp`,
+`compute_store_aot_gfx1013_gather4_variants_warp` and
+`compute_store_aot_gfx1013_sample_cl_warp` measured gfx1013 coverage rising
+from 25 to 33 (+8), and the same eight rows raise the gfx1030 reference from
+25 to 33. The new record contains exactly the eight names. Native console
+execution, a physical device with a debug layer, an `llvm-mc` round trip on
+this host, and the ISA's upper-bound wording for `_CL` remain outside the
+measured result.
+
 ### gfx1030 2D image loads
 
 The `gfx1030` compute store profile lowers the typed MIMG form
