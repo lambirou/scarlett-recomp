@@ -612,6 +612,35 @@ def uncompressed_export(body, mask=0xF):
     return program
 
 
+def with_constants8(body):
+    """Load constant words 3 to 10 into s60 to s67, then run body after the sample wait.
+
+    b0 sits at offset 64 of the texture table in every draw below; two dwordx2 loads after the
+    dwordx4 read the six extra words of the v_div_fixup_f64 rows.
+    """
+    program = assembly(False)
+    pos = program.index("s_mov_b32 s40, 1")
+    program.insert(pos, "s_load_dwordx4 s[56:59], s[20:21], 0x40")
+    pos = program.index("s_waitcnt vmcnt(0)")
+    program[pos:pos] = [
+        "s_buffer_load_dwordx4 s[60:63], s[56:59], 0xc",
+        "s_buffer_load_dwordx2 s[64:65], s[56:59], 0x1c",
+        "s_buffer_load_dwordx2 s[66:67], s[56:59], 0x24",
+        "s_waitcnt lgkmcnt(0)",
+    ]
+    pos = program.index("v_cvt_pkrtz_f16_f32_e32 v16, v12, v13")
+    program[pos:pos] = body
+    return program
+
+
+def div_fixup64_export(body):
+    """Run body with the eight constant words of with_constants8, then export v12 to v15."""
+    program = with_constants8(body)
+    pos = program.index("v_cvt_pkrtz_f16_f32_e32 v16, v12, v13")
+    program[pos:] = ["exp mrt0 v12, v13, v14, v15 done vm", "s_endpgm"]
+    return program
+
+
 # The two closes of an s_and_saveexec_b64 region on s[60:61]. LLVM emits the s_or_b64 form; the precompiled pixel
 # programs measured in issue #1315 close every such region with the s_mov_b64 copy of the saved pair.
 MASKED_OR_RESTORE = "s_or_b64 exec, exec, s[60:61]"
@@ -5432,6 +5461,190 @@ def check_cmpf64_draw(directory, compiler, renderer, backend):
 
 # The SDWA comparisons with whole-dword selections repeat the 16-predicate draws, including NaN on either side.
 # For each group a reference that inverts the unordered (NaN) result must report a mismatch.
+F64_POS_ZERO = (0x00000000, 0x00000000)
+F64_NEG_ZERO = (0x00000000, 0x80000000)
+F64_POS_INF = (0x00000000, 0x7ff00000)
+F64_NEG_INF = (0x00000000, 0xfff00000)
+F64_ONE = (0x00000000, 0x3ff00000)
+F64_TWO = (0x00000000, 0x40000000)
+F64_THREE = (0x00000000, 0x40080000)
+F64_SIX = (0x00000000, 0x40180000)
+F64_NEG_ONE = (0x00000000, 0xbff00000)
+F64_NEG_TWO = (0x00000000, 0xc0000000)
+F64_NEG_HALF = (0x00000000, 0xbfe00000)
+F64_NEG_SEVEN_QUARTERS = (0x00000000, 0xc01d0000)
+F64_2E1000 = (0x00000000, 0x7e700000)
+F64_2E_NEG_75 = (0x00000000, 0x3b400000)
+F64_2E_NEG_76 = (0x00000000, 0x3b300000)
+F64_QNAN_PAYLOAD = (0x00001234, 0x7ff80000)
+F64_SNAN_PAYLOAD = (0x00000007, 0x7ff00000)
+F64_SNAN_S1 = (0x00000005, 0xfff00000)
+F64_SNAN_S0 = (0x00000003, 0x7ff00000)
+F64_NEG_QNAN_S0 = (0x00009abc, 0xfff80000)
+
+
+def div_fixup64_words(s0, s1, s2):
+    """RDNA 2 ISA 12.12 opcode 352 (V_DIV_FIXUP_F64) on raw (low, high) register pairs.
+
+    S0 is the quotient, S1 the denominator and S2 the numerator. The order and the constants are
+    the ISA pseudocode: Quiet(S2), Quiet(S1), 0/0 and inf/inf give 0xfff8_0000_0000_0000, (S1 zero
+    or S2 inf) gives signed infinity, (S1 inf or S2 zero) gives signed zero,
+    exponent(S2) - exponent(S1) < -1075 gives signed zero, and the default copies abs(S0) under
+    sign(S1) ^ sign(S2). The ISA's exponent(S1) == 2047 overflow branch is unreachable here.
+    """
+    l0, h0 = s0
+    l1, h1 = s1
+    l2, h2 = s2
+    m1, m2 = h1 & 0x7fffffff, h2 & 0x7fffffff
+    sign_out = (h1 ^ h2) & 0x80000000
+
+    def nan(low, magnitude):
+        return magnitude > 0x7ff00000 or (magnitude == 0x7ff00000 and low != 0)
+
+    if nan(l2, m2):
+        return l2, h2 | 0x00080000
+    if nan(l1, m1):
+        return l1, h1 | 0x00080000
+    z1, z2 = (m1 | l1) == 0, (m2 | l2) == 0
+    inf1, inf2 = m1 == 0x7ff00000 and l1 == 0, m2 == 0x7ff00000 and l2 == 0
+    if z1 and z2:
+        return 0, 0xfff80000
+    if inf1 and inf2:
+        return 0, 0xfff80000
+    if z1 or inf2:
+        return 0, sign_out | 0x7ff00000
+    if inf1 or z2:
+        return 0, sign_out
+    if (m2 >> 20) - (m1 >> 20) < -1075:
+        return 0, sign_out
+    return l0, (h0 & 0x7fffffff) | sign_out
+
+
+# (name, S0 of channels 0 and 2, S1, S2, S0 of channels 1 and 3). The shader evaluates
+# f(a, S1, S2), f(d, S1, S2), f(a, S2, S1) and f(d, S2, S1), so every row also swaps the roles of
+# S1 and S2 and runs two different S0 quotients. Every value where the default path is taken is
+# nonzero and not a zero-quotient, so abs(S0) and the sign bit are separately visible.
+DIV_FIXUP64_ROWS = (
+    ("finite", F64_THREE, F64_TWO, F64_SIX, F64_NEG_SEVEN_QUARTERS),
+    ("sign-mixed", F64_THREE, F64_NEG_TWO, F64_SIX, F64_NEG_SEVEN_QUARTERS),
+    ("signs-cancel", F64_THREE, F64_NEG_TWO, F64_NEG_HALF, F64_NEG_SEVEN_QUARTERS),
+    ("zero-default-negative", F64_NEG_ZERO, F64_NEG_ONE, F64_ONE, F64_POS_ZERO),
+    ("zero-zero", F64_THREE, F64_POS_ZERO, F64_NEG_ZERO, F64_NEG_SEVEN_QUARTERS),
+    ("inf-inf", F64_THREE, F64_POS_INF, F64_NEG_INF, F64_NEG_SEVEN_QUARTERS),
+    ("s1-zero-positive", F64_THREE, F64_POS_ZERO, F64_ONE, F64_NEG_SEVEN_QUARTERS),
+    ("s1-zero-negative", F64_THREE, F64_NEG_ZERO, F64_ONE, F64_NEG_SEVEN_QUARTERS),
+    ("s2-inf-positive", F64_THREE, F64_ONE, F64_POS_INF, F64_NEG_SEVEN_QUARTERS),
+    ("s1-inf-positive", F64_THREE, F64_POS_INF, F64_ONE, F64_NEG_SEVEN_QUARTERS),
+    ("s2-zero-negative", F64_THREE, F64_ONE, F64_NEG_ZERO, F64_NEG_SEVEN_QUARTERS),
+    ("s2-zero-positive", F64_THREE, F64_TWO, F64_POS_ZERO, F64_NEG_SEVEN_QUARTERS),
+    ("nan-s2-quiet", F64_THREE, F64_ONE, F64_QNAN_PAYLOAD, F64_NEG_SEVEN_QUARTERS),
+    ("nan-s1-signaling", F64_THREE, F64_SNAN_S1, F64_ONE, F64_NEG_SEVEN_QUARTERS),
+    ("nan-both", F64_THREE, F64_QNAN_PAYLOAD, F64_SNAN_PAYLOAD, F64_NEG_SEVEN_QUARTERS),
+    ("s0-nan-default", F64_SNAN_S0, F64_TWO, F64_ONE, F64_NEG_QNAN_S0),
+    ("underflow-1076", F64_THREE, F64_2E1000, F64_2E_NEG_76, F64_NEG_SEVEN_QUARTERS),
+    ("underflow-boundary", F64_THREE, F64_2E1000, F64_2E_NEG_75, F64_NEG_SEVEN_QUARTERS),
+)
+
+
+def div_fixup64_program(swapped=False):
+    """Two plain VOP3A v_div_fixup_f64 results on the eight words loaded into s60 to s67."""
+    body = [f"v_mov_b32_e32 v{18 + n}, s{60 + n}" for n in range(8)]
+    s1, s2 = ("v[24:25]", "v[22:23]") if swapped else ("v[22:23]", "v[24:25]")
+    body += [f"v_div_fixup_f64 v[12:13], v[18:19], {s1}, {s2}",
+             f"v_div_fixup_f64 v[14:15], v[20:21], {s1}, {s2}"]
+    return div_fixup64_export(body)
+
+
+def check_div_fixup64_draw(directory, compiler, renderer, backend):
+    """v_div_fixup_f64 against the ISA case table, through the lossless R32G32B32A32_UINT readback.
+
+    Each row runs f(a, S1, S2), f(d, S1, S2) and the same two calls with S1 and S2 exchanged; both
+    result words are compared bit for bit. The rows cover a finite default, both signs of S1 zero,
+    S2 infinity, S1 infinity, S2 zero, 0/0, Inf/Inf, quiet and signaling NaNs with distinct payloads
+    in S1 and S2, S2 priority, an S0 NaN copied by magnitude, the -1075/-1076 exponent boundary and
+    equal, opposite and mixed signs. Five one-line mutations must each mismatch: inverted sign XOR,
+    reversed NaN priority, non-canonical 0/0, lost signed zero, and swapped S1/S2 special cases.
+    The Python reference is div_fixup64_words; it is transcribed from the ISA pseudocode, not
+    measured on the console.
+    """
+    cases = {}
+    for name, s0a, s1, s2, s0d in DIV_FIXUP64_ROWS:
+        for swapped in (False, True):
+            first, second = (s2, s1) if swapped else (s1, s2)
+            words = (*div_fixup64_words(s0a, first, second), *div_fixup64_words(s0d, first, second))
+            constants = bytearray(256)
+            struct.pack_into("<8I", constants, 12, *s0a, *s0d, *s1, *s2)
+            tag = "swap" if swapped else "plain"
+            path = directory / f"div-fixup64-{tag}-{name}.case"
+            write_uint_case(path, constants, words)
+            cases.setdefault(tag, []).append((path, "pass"))
+            if not swapped:
+                cases[name] = (words, path)
+
+    def build(text):
+        source = directory / "div_fixup64.hlsl"
+        shader = directory / "div_fixup64.cso"
+        source.write_text(text, encoding="ascii")
+        compile_shader(compiler, source, shader)
+        return source.read_text(encoding="ascii"), shader
+
+    hlsl, shader = build(translate_f64(div_fixup64_program(False)))
+    try:
+        run_pixel_batch(renderer, backend, shader, cases["plain"])
+    except AssertionError as error:
+        error.add_note(f"v_div_fixup_f64 draw on {backend}")
+        raise
+    _, swap_shader = build(translate_f64(div_fixup64_program(True)))
+    try:
+        run_pixel_batch(renderer, backend, swap_shader, cases["swap"])
+    except AssertionError as error:
+        error.add_note(f"v_div_fixup_f64 S1/S2-swapped draw on {backend}")
+        raise
+
+    # The table separates the rules: 0/0 and Inf/Inf are the canonical negative quiet NaN, an S2
+    # NaN wins over an S1 NaN, the denominator-zero row is infinite while the numerator-zero row is
+    # zero, and the exponent boundary keeps abs(S0) at -1075 and gives zero at -1076.
+    assert cases["zero-zero"][0] == (0, 0xfff80000, 0, 0xfff80000)
+    assert cases["inf-inf"][0] == (0, 0xfff80000, 0, 0xfff80000)
+    assert cases["s1-zero-positive"][0] == (0, 0x7ff00000, 0, 0x7ff00000)
+    assert cases["s2-zero-negative"][0] == (0, 0x80000000, 0, 0x80000000)
+    assert cases["nan-both"][0] == (7, 0x7ff80000, 7, 0x7ff80000)
+    assert cases["underflow-1076"][0] == (0, 0, 0, 0)
+    assert cases["underflow-boundary"][0] == (0, 0x40080000, 0, 0x401d0000)
+    assert cases["s0-nan-default"][0] == (3, 0x7ff00000, 0x9abc, 0x7ff80000)
+    assert div_fixup64_words(F64_THREE, F64_TWO, F64_SIX) == (0, 0x40080000)
+    assert div_fixup64_words(F64_NEG_ZERO, F64_NEG_ONE, F64_ONE) == (0, 0x80000000)
+
+    mutations = (
+        ("sign-xor", "uint sign_out = (h1 ^ h2) & 0x80000000u;",
+         "uint sign_out = (h1 ^ h2 ^ 0x80000000u) & 0x80000000u;", "finite"),
+        ("nan-priority",
+         "    if (nan2) return uint2(l2, h2 | 0x00080000u);\n"
+         "    if (nan1) return uint2(l1, h1 | 0x00080000u);",
+         "    if (nan1) return uint2(l1, h1 | 0x00080000u);\n"
+         "    if (nan2) return uint2(l2, h2 | 0x00080000u);", "nan-both"),
+        ("zero-zero-canonical", "if (z1 && z2) return uint2(0u, 0xfff80000u);              // 0/0",
+         "if (z1 && z2) return uint2(0u, 0x7ff80000u);              // 0/0", "zero-zero"),
+        ("signed-zero-lost", "if (inf1 || z2) return uint2(0u, sign_out);",
+         "if (inf1 || z2) return uint2(0u, 0u);", "s2-zero-negative"),
+        ("s1-s2-swapped",
+         "    if (z1 || inf2) return uint2(0u, sign_out | 0x7ff00000u);\n"
+         "    // x/inf and 0/y are signed zero.\n"
+         "    if (inf1 || z2) return uint2(0u, sign_out);",
+         "    if (inf1 || z2) return uint2(0u, sign_out | 0x7ff00000u);\n"
+         "    // x/inf and 0/y are signed zero.\n"
+         "    if (z1 || inf2) return uint2(0u, sign_out);", "s1-zero-positive"),
+    )
+    for tag, old, new, row in mutations:
+        mutated = hlsl.replace(old, new)
+        assert mutated != hlsl, tag
+        _, mutant = build(mutated)
+        statuses, _ = run_pixel_batch_statuses(renderer, backend, mutant, [cases[row][1]])
+        print(f"div_fixup64 mutation {tag}: row {row} statuses {statuses}")
+        if "mismatch" not in statuses:
+            raise AssertionError(f"Mutating {tag} escaped detection")
+
+
 def check_shift64_draw(directory, compiler, renderer, backend):
     """64-bit VOP3 shifts (issue #928) against the Python reference, then HLSL mutations that must mismatch.
 
@@ -24846,6 +25059,66 @@ def _check_controls_inline(directory):
     overlap[sample:sample] = ["s_mov_b32 s44, 1", "s_mov_b32 s45, 2", "s_mov_b32 s46, 3"]
     overlap.insert(sample + 4, "v_div_fixup_f32 v12, s44, s45, s46")
     expect_value_error(translate, overlap, "Write overlaps an outstanding sample")
+    # v_div_fixup_f64 is a plain VOP3A form on aligned register pairs. The helper evaluates the
+    # binary64 special cases on the raw (low, high) words, so only aligned, tracked VGPR and SGPR
+    # pairs are modelled; literals, inline constants, abs/neg, clamp, omod, op_sel, DPP, SDWA,
+    # unaligned pairs and a non-VGPR destination are refused. A masked write, a write over an
+    # outstanding sample and an unknown binary64 denormal mode are refused before any helper is
+    # emitted. An exact destination/source overlap is accepted: the sources are read into
+    # temporaries before the pair is written.
+    div_fixup64_copy = [f"v_mov_b32_e32 v{18 + n}, s{60 + n}" for n in range(8)]
+    div_fixup64_body = div_fixup64_copy + ["v_div_fixup_f64 v[12:13], v[18:19], v[20:21], v[22:23]"]
+    div_fixup64_source = translate_f64(div_fixup64_export(div_fixup64_body))
+    assert "uint2 div_fixup64(" in div_fixup64_source
+    assert "div_fixup64(" in div_fixup64_source.split("uint2 div_fixup64(", 1)[1]
+    assert "div_fixup64" not in translate(assembly(False))
+    translate_f64(div_fixup64_export(div_fixup64_copy +
+                                     ["v_div_fixup_f64_e64 v[12:13], s[60:61], s[62:63], s[64:65]"]))
+    translate_f64(div_fixup64_export(div_fixup64_body[:-1] +
+                                     ["v_div_fixup_f64 v[12:13], v[12:13], s[62:63], s[64:65]"]))
+    for bad in (
+        "v_div_fixup_f64 v[12:13], v[18:19], v[20:21], v[22:23] clamp",
+        "v_div_fixup_f64 v[12:13], v[18:19], v[20:21], v[22:23] mul:2",
+        "v_div_fixup_f64 v[12:13], v[18:19], v[20:21], v[22:23] mul:4",
+        "v_div_fixup_f64 v[12:13], v[18:19], v[20:21], v[22:23] div:2",
+        "v_div_fixup_f64 v[12:13], v[18:19], v[20:21], v[22:23] op_sel:[1,0,0,0]",
+        "v_div_fixup_f64 v[12:13], |v[18:19]|, v[20:21], v[22:23]",
+        "v_div_fixup_f64 v[12:13], -v[18:19], v[20:21], v[22:23]",
+        "v_div_fixup_f64 v[12:13], 1.0, v[20:21], v[22:23]",
+        "v_div_fixup_f64 v[12:13], 0x3ff00000, v[20:21], v[22:23]",
+        "v_div_fixup_f64 v[12:13], v[18:19], v[20:21]",
+        "v_div_fixup_f64 v[12:13], v[18:19], v[20:21], v[22:23], v[24:25]",
+        "v_div_fixup_f64 v12, v[18:19], v[20:21], v[22:23]",
+        "v_div_fixup_f64 s[12:13], v[18:19], v[20:21], v[22:23]",
+        "v_div_fixup_f64 v[13:14], v[18:19], v[20:21], v[22:23]",
+        "v_div_fixup_f64 v[12:14], v[18:19], v[20:21], v[22:23]",
+        "v_div_fixup_f64 v[12:13], v[19:20], v[20:21], v[22:23]",
+        "v_div_fixup_f64 v[12:13], v[18:19], s[45:46], v[22:23]",
+        "v_div_fixup_f64 v[12:13], v[18:19], v[20:21], s[106:107]",
+        "v_div_fixup_f64_dpp v[12:13], v[18:19], v[20:21], v[22:23] quad_perm:[0,1,2,3] "
+        "row_mask:0xf bank_mask:0xf",
+        "v_div_fixup_f64_sdwa v[12:13], v[18:19], v[20:21], v[22:23] dst_sel:DWORD "
+        "dst_unused:UNUSED_PAD src0_sel:DWORD src1_sel:DWORD src2_sel:DWORD",
+    ):
+        must_reject(translate_f64, div_fixup64_export(div_fixup64_copy + [bad]))
+    masked_fixup64 = uncompressed_export([
+        "v_cmp_lt_f32_e64 vcc_lo, v12, s44",
+        "s_and_saveexec_b64 s[60:61], vcc",
+        "v_div_fixup_f64 v[12:13], s[44:45], s[46:47], s[48:49]",
+        "s_or_b64 exec, exec, s[60:61]",
+    ])
+    expect_value_error(translate_f64, masked_fixup64, "Instruction cannot run in a masked region")
+    overlap64 = assembly(False)
+    sample64 = next(i for i, line in enumerate(overlap64) if line.startswith("image_sample"))
+    overlap64[sample64:sample64] = [f"s_mov_b32 s{44 + n}, {n + 1}" for n in range(6)]
+    overlap64.insert(sample64 + 7, "v_div_fixup_f64 v[12:13], s[44:45], s[46:47], s[48:49]")
+    expect_value_error(translate_f64, overlap64, "Write overlaps an outstanding sample")
+
+    def translate_f64_without_mode(program):
+        return lower(program, 20, 24, [1, 2, 3, 4], constant_descriptor=64, integer_export=True)
+
+    expect_value_error(translate_f64_without_mode, div_fixup64_export(div_fixup64_body),
+                       "binary64 denormal mode unknown at entry")
 
     # 64-bit scalar ALU and BFE controls.
     for op in SCALAR_BFE64_OPS:
@@ -35264,6 +35537,8 @@ def main():
                     "draw-uncompressed-integer-export",
                     "draw-title-loads", "draw-ds-swizzle", "draw-exec-regions", "draw-saveexec-family", "draw-cmpx-regions", "draw-cmpx-e64", "draw-cmpx-sdwa", "draw-scc-skip", "draw-s-call", "draw-subvector-loops",
                     "draw-region-body", "draw-region-waits", "draw-region-scalar-alu", "draw-region-scalar-load", "draw-div-fmas", "draw-div-fixup",
+                    "draw-title-loads", "draw-ds-swizzle", "draw-exec-regions", "draw-saveexec-family", "draw-cmpx-regions", "draw-cmpx-e64", "draw-cmpx-sdwa", "draw-scc-skip", "draw-s-call", "draw-subvector-loops",
+                    "draw-region-body", "draw-region-waits", "draw-region-scalar-alu", "draw-region-scalar-load", "draw-div-fmas", "draw-div-fixup", "draw-div-fixup-f64",
                     "draw-cmp64", "draw-cmp-f64", "draw-shift64",
                     "draw-f16-arith", "draw-f16-round", "draw-f16-rcp-sqrt", "draw-f16-dpp-unary", "draw-f16-dpp-unary-rest", "draw-f16-rsq-exp", "draw-f16-log-trig", "draw-f16-minmax3", "draw-f16-fmac-ldexp", "draw-f16-cvt-int16", "draw-f16-to-int16", "draw-flat-scratch", "draw-smem-pointers", "draw-sopk-hwreg", "draw-sopp-round-mode", "draw-sopp-terminals", "draw-sopp-denorm-mode", "draw-f16-vop2-vop3-arith",
 
@@ -35339,6 +35614,7 @@ def main():
                         "draw-region-scalar-load": check_region_scalar_load_draw,
                         "draw-div-fmas": check_valu_div_fmas_draw,
                         "draw-div-fixup": check_div_fixup_draw,
+                        "draw-div-fixup-f64": check_div_fixup64_draw,
                         "draw-cmp64": check_cmp64_draw,
                         "draw-cmp-f64": check_cmpf64_draw,
                         "draw-shift64": check_shift64_draw,

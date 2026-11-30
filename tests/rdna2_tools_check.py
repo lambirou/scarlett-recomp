@@ -6033,6 +6033,22 @@ class TestRdna2Scanner(unittest.TestCase):
                      "v_div_fixup_f32 v1, s2, v3",
                      "v_div_fixup_f32_dpp v1, s2, v3, s4 quad_perm:[0,1,2,3] row_mask:0xf bank_mask:0xf"):
             self.assertFalse(is_instruction_supported(line), line)
+        # v_div_fixup_f64 is a plain VOP3 form on aligned register pairs. The scanner follows
+        # pixel_aot's pair contract; modifiers, literals, inline constants and unaligned pairs are
+        # not supported lowerings.
+        for line in ("v_div_fixup_f64 v[12:13], s[44:45], v[46:47], s[48:49]",
+                     "v_div_fixup_f64_e64 v[12:13], s[44:45], v[46:47], s[48:49]"):
+            self.assertTrue(is_instruction_supported(line), line)
+        for line in ("v_div_fixup_f64 v[12:13], s[44:45], v[46:47], s[48:49] clamp",
+                     "v_div_fixup_f64 v[12:13], s[44:45], v[46:47], s[48:49] op_sel:[1,0,0,0]",
+                     "v_div_fixup_f64 v[12:13], |s[44:45]|, v[46:47], s[48:49]",
+                     "v_div_fixup_f64 v[12:13], 1.0, v[46:47], s[48:49]",
+                     "v_div_fixup_f64 v[12:13], 0x3ff00000, v[46:47], s[48:49]",
+                     "v_div_fixup_f64 v12, s[44:45], v[46:47], s[48:49]",
+                     "v_div_fixup_f64 v[12:13], s[44:45], v[46:47]",
+                     "v_div_fixup_f64_dpp v[12:13], s[44:45], v[46:47], s[48:49] "
+                     "quad_perm:[0,1,2,3] row_mask:0xf bank_mask:0xf"):
+            self.assertFalse(is_instruction_supported(line), line)
         # v_mac_legacy_f32 has an e32 and an e64 form (the latter with clamp) and no DPP form in LLVM 15. The
         # accumulator is the destination, so only two sources are written. v_fmac_legacy_f32 does not exist on gfx1013.
         for line in ("v_mac_legacy_f32_e32 v1, v2, v3", "v_mac_legacy_f32_e64 v1, v2, v3",

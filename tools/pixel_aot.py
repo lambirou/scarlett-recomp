@@ -729,6 +729,38 @@ uint div_fixup32(uint s0, uint s1, uint s2) {
 """
 
 
+DIV_FIXUP64_HELPERS = """// v_div_fixup_f64: RDNA 2 ISA 12.12 opcode 352. S0 is the quotient, S1 the denominator and
+// S2 the numerator. Every rule is evaluated on the raw (low, high) words; no HLSL double is used.
+// Priority: Quiet(S2), Quiet(S1), 0/0 and inf/inf -> 0xfff8_0000_0000_0000, (S1 zero or S2 inf) ->
+// signed infinity, (S1 inf or S2 zero) -> signed zero, exponent(S2) - exponent(S1) < -1075 ->
+// signed zero, else sign(S1) ^ sign(S2) | abs(S0). The ISA's exponent(S1) == 2047 overflow branch
+// cannot be reached after Quiet(S1) and the S1-infinity rule.
+uint2 div_fixup64(uint l0, uint h0, uint l1, uint h1, uint l2, uint h2) {
+    uint m1 = h1 & 0x7fffffffu;
+    uint m2 = h2 & 0x7fffffffu;
+    uint sign_out = (h1 ^ h2) & 0x80000000u;
+    bool nan1 = m1 > 0x7ff00000u || (m1 == 0x7ff00000u && l1 != 0u);
+    bool nan2 = m2 > 0x7ff00000u || (m2 == 0x7ff00000u && l2 != 0u);
+    // S2 is the numerator, so a NaN numerator takes priority over a NaN denominator.
+    if (nan2) return uint2(l2, h2 | 0x00080000u);
+    if (nan1) return uint2(l1, h1 | 0x00080000u);
+    bool z1 = (m1 | l1) == 0u;
+    bool z2 = (m2 | l2) == 0u;
+    bool inf1 = m1 == 0x7ff00000u && l1 == 0u;
+    bool inf2 = m2 == 0x7ff00000u && l2 == 0u;
+    if (z1 && z2) return uint2(0u, 0xfff80000u);              // 0/0
+    if (inf1 && inf2) return uint2(0u, 0xfff80000u);          // inf/inf
+    // S1 is the denominator and S2 the numerator: x/0 and inf/y are infinite.
+    if (z1 || inf2) return uint2(0u, sign_out | 0x7ff00000u);
+    // x/inf and 0/y are signed zero.
+    if (inf1 || z2) return uint2(0u, sign_out);
+    // ISA page 181: exponent(S2) - exponent(S1) < -1075 underflows to signed zero.
+    if (int(m2 >> 20) - int(m1 >> 20) < -1075) return uint2(0u, sign_out);
+    return uint2(l0, (h0 & 0x7fffffffu) | sign_out);
+}
+"""
+
+
 def registers(first, last, count):
     first, last = int(first), int(last)
     if last - first + 1 != count:
@@ -4268,6 +4300,28 @@ def f64_round_operand(token, scalar, vector, pending, sample_dest, *, instructio
             raise ValueError("Constant read before load completion")
         return scalar_u32(names[0], scalar, pending), scalar_u32(names[1], scalar, pending)
     raise ValueError(f"{instruction} requires a 64-bit register pair source: {token}")
+def div_fixup64_operand(token, scalar, vector, pending, sample_dest):
+    """Return ((low, high), registers) for one aligned binary64 source of v_div_fixup_f64.
+
+    Only an aligned VGPR pair v[a:a+1] (a even, a <= 254) and an aligned SGPR pair s[a:a+1] are
+    accepted: literals, inline constants and a half of an untracked pair are refused. The words are
+    read as raw bits; a value still pending from a sample or a scalar load raises.
+    """
+    if pair := re.fullmatch(r"v\[(0|[1-9]\d*):(0|[1-9]\d*)\]", token):
+        first, last = int(pair[1]), int(pair[2])
+        if last != first + 1 or first > 254 or first & 1:
+            raise ValueError(f"Invalid v_div_fixup_f64 VGPR pair: {token}")
+        names = (f"v{first}", f"v{last}")
+        if any(name not in vector for name in names):
+            raise ValueError(f"Untracked v_div_fixup_f64 source: {token}")
+    elif re.fullmatch(r"s\[\d+:\d+\]", token):
+        names = tuple(sgpr_pair(token))
+        if any(name not in pending and name not in scalar for name in names):
+            raise ValueError(f"Untracked v_div_fixup_f64 source: {token}")
+    else:
+        raise ValueError(f"Unsupported v_div_fixup_f64 source: {token}")
+    return (int_operand(names[0], scalar, vector, pending, sample_dest, signed=False),
+            int_operand(names[1], scalar, vector, pending, sample_dest, signed=False)), names
 
 
 def int64_comparison(i, op, kind, tokens, encoding, scalar, vector, pending, sample_dest):
@@ -10060,6 +10114,37 @@ def lower(instructions, texture_sgpr, interp_sgpr, sampler, constant_descriptor=
             vector[dst] = f"alu{i}"
             known_ssa_bits[f"alu{i}"] = result
             lines.append(f"    precise float alu{i} = asfloat(dk{i} ? da{i} : asuint(dx{i}_2 + asfloat(da{i})));")
+        elif line.startswith("v_div_fixup_f64"):
+            # Plain VOP3A only: v_div_fixup_f64 v[d:d+1], <S0 pair>, <S1 pair>, <S2 pair>. The ISA
+            # (12.12 opcode 352) names S0 the quotient, S1 the denominator and S2 the numerator; the
+            # helper evaluates every special case on the raw (low, high) words without an HLSL double.
+            # Sources are aligned VGPR or SGPR pairs; literals, inline constants, abs/neg, clamp, omod,
+            # op_sel, DPP and SDWA are refused. The destination pair is aligned, so it either misses a
+            # source pair or names it exactly (the sources are read into temporaries before the write).
+            m = match(r"v_div_fixup_f64(?:_e64)? v\[(0|[1-9]\d*):(0|[1-9]\d*)\], "
+                      r"([vs]\[\d+:\d+\]), ([vs]\[\d+:\d+\]), ([vs]\[\d+:\d+\])")
+            if m is None:
+                raise ValueError("Unsupported v_div_fixup_f64 modifiers or operand spelling")
+            first, last, *tokens = m.groups()
+            first, last = int(first), int(last)
+            if mask != "entry" or last != first + 1 or first > 254 or first & 1:
+                raise ValueError("Invalid v_div_fixup_f64 destination pair")
+            names = (f"v{first}", f"v{last}")
+            if any(name in sample_dest for name in names):
+                raise ValueError("Write overlaps an outstanding sample")
+            if half_denorm != HALF_DENORM_PRESERVE:
+                raise ValueError("binary64 denormal mode unknown at entry")
+            operands = [div_fixup64_operand(t, scalar, vector, pending, sample_dest) for t in tokens]
+            dst_regs = set(names)
+            for _, regs in operands:
+                if dst_regs.intersection(regs) and dst_regs != set(regs):
+                    raise ValueError("v_div_fixup_f64 destination partially overlaps a source pair")
+            ((l0, h0), (l1, h1), (l2, h2)) = (words for words, _ in operands)
+            helpers.add("div_fixup64")
+            lines.append(f"    uint2 dfx{i} = div_fixup64({l0}, {h0}, {l1}, {h1}, {l2}, {h2});")
+            lines.append(f"    precise float alu{i}l = asfloat(dfx{i}.x);")
+            lines.append(f"    precise float alu{i}h = asfloat(dfx{i}.y);")
+            vector[names[0]], vector[names[1]] = f"alu{i}l", f"alu{i}h"
         elif m := match(r"(v_dot2_f32_f16|v_dot2_i32_i16|v_dot2_u32_u16|v_dot4_i32_i8|v_dot4_u32_u8|v_dot8_i32_i4|v_dot8_u32_u4) (v\d+), (.+)"):
             op, dst, rest = m.groups()
             if mask != "entry" or not 0 <= int(dst[1:]) <= 255:
@@ -10932,6 +11017,8 @@ def lower(instructions, texture_sgpr, interp_sgpr, sampler, constant_descriptor=
             defs.append(DIV_FMAS_HELPERS)
         if "div_fixup32" in helpers:
             defs.append(DIV_FIXUP_HELPERS)
+        if "div_fixup64" in helpers:
+            defs.append(DIV_FIXUP64_HELPERS)
         if helpers & {"cvt_u32_f32", "cvt_i32_f32"}:
             defs.append((Path(__file__).resolve().parents[1] / "src/ffx_float_to_int.hlsli").read_text())
         lines[:0] = defs

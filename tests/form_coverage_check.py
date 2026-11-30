@@ -715,6 +715,32 @@ def check_div_fixup_form():
         pixel.ACCEPTED.update(saved)
 
 
+def check_div_fixup64_form():
+    """v_div_fixup_f64 counts exactly once as VOP3 in both references and does not cover the f16/
+    f32 div_fixup forms or the v_div_fmas_f32 and v_div_scale_f32 neighbours."""
+    import pixel_aot_check as pixel
+    saved = set(pixel.ACCEPTED)
+    pixel.ACCEPTED.clear()
+    try:
+        pixel.translate_f64(pixel.div_fixup64_program(False))
+        form = ("VOP3", "v_div_fixup_f64")
+        neighbours = {("VOP3", "v_div_fixup_f16"), ("VOP3", "v_div_fixup_f32"),
+                      ("VOP3", "v_div_fmas_f32"), ("VOP3", "v_div_scale_f32")}
+        for name in ("gfx1013.tsv", "rdna2.tsv"):
+            reference = fc.load_reference(name)
+            assert form in reference, name
+            assert neighbours <= reference, (name, neighbours - reference)
+            covered = fc.gfx_forms(pixel.ACCEPTED, reference)
+            assert form in covered, name
+            assert not neighbours & covered, (name, neighbours & covered)
+        pixel.ACCEPTED.clear()
+        pixel.translate_f64(pixel.uncompressed_export(["v_mov_b32_e32 v12, s44"]))
+        assert form not in fc.gfx_forms(pixel.ACCEPTED, fc.load_reference("gfx1013.tsv"))
+    finally:
+        pixel.ACCEPTED.clear()
+        pixel.ACCEPTED.update(saved)
+
+
 def check_f16_arith_forms():
     """The eight plain binary16 VOP2 forms (e32 and e64 spellings of add, sub, subrev and mul) count as covered once the
     translator accepts their fixtures; min, max, fmac, ldexp and the DPP and SDWA spellings stay uncovered."""
@@ -2658,6 +2684,7 @@ if __name__ == "__main__":
     check_int16_ternary_forms()
     check_div_fixup_form()
     check_mullit_coverage()
+    check_div_fixup64_form()
     check_f16_arith_forms()
     check_f16_round_forms()
     check_f16_rcp_sqrt_forms()

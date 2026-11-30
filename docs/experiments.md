@@ -19128,3 +19128,87 @@ See [GPU-selected heap textures through view tokens in native compute](experimen
 ## Delayed local EXEC restores in mesh SAVEEXEC arms
 
 [Native DXIL lowering and mesh readback fixture](experiments/native-mesh-saveexec-cmpx-tail.md)
+## Pixel `v_div_fixup_f64` division finalization
+
+`pixel_aot` now lowers the plain VOP3A `v_div_fixup_f64` ([RDNA 2 ISA section
+12.12, opcode 352](https://docs.amd.com/v/u/en-US/rdna2-shader-instruction-set-architecture))
+through an integer `div_fixup64(uint l0, uint h0, uint l1, uint h1, uint l2, uint h2)`
+helper that returns the result as a `uint2`. The ISA names S0 the quotient, S1 the
+denominator and S2 the numerator. Every rule is evaluated on the two raw words of
+each pair; the generated HLSL uses no `double`, so it needs neither
+`DoublePrecisionFloatShaderOps` nor `Int64ShaderOps`.
+
+The helper applies the ISA pseudocode in this order:
+
+- `Quiet(S2)` and then `Quiet(S1)`: the sign and payload are preserved and bit 51
+  is set. A NaN numerator therefore wins when both sources are NaN.
+- `0/0` and `Inf/Inf` return the canonical negative quiet NaN
+  `0xfff80000_00000000`.
+- `S1 == 0` or `abs(S2) == Inf` returns signed infinity (`x/0`, `inf/y`).
+- `abs(S1) == Inf` or `S2 == 0` returns signed zero (`x/inf`, `0/y`).
+- `exponent(S2) - exponent(S1) < -1075` returns signed zero. The threshold is
+  the ISA's binary64 constant: the smallest normal exponent is -1022 and the
+  fraction has 52 stored bits, so a difference of -1076 or less is below the
+  smallest subnormal. On the encoded 11-bit exponent fields this is the same
+  predicate as `<= -1076`; the fixture pins both sides of the boundary.
+- Otherwise the result is `sign(S1) ^ sign(S2) | abs(S0)`, including when S0 is
+  a NaN.
+
+The ISA's `exponent(S1) == 2047` overflow branch follows these rules in the
+document, where it cannot be reached: an S1 with that exponent is either a NaN
+(quieted by the second rule) or an infinity (handled by the signed-zero rule).
+The lowering therefore omits it and records the omission here.
+
+The lowering accepts only the plain VOP3A spelling (with or without `_e64`), an
+even-aligned VGPR destination pair, and aligned VGPR or SGPR source pairs that
+are already tracked. Source `abs`/`neg`, `clamp`, `omod`, `op_sel`, DPP, SDWA,
+literals, inline constants, a non-entry execution mask, a write overlapping an
+outstanding sample and an unknown binary64 denormal mode are refused. An
+unaligned pair is refused as well; because every accepted pair is aligned, a
+destination can only miss a source or name it exactly, and an exact overlap
+reads both words into temporaries before the write.
+
+`draw-div-fixup-f64` loads eight constant words into `s60` to `s67`, copies them
+to `v18` to `v25` and evaluates `f(a,b,c)`, `f(d,b,c)`, `f(a,c,b)` and
+`f(d,c,b)` where `a` and `d` are two S0 quotients and `b`/`c` are S1/S2. The two
+shaders export four words each through the lossless `R32G32B32A32_UINT`
+readback, so all 18 rows compare 144 words (72 binary64 results). The rows cover
+a finite default, both signed-zero defaults, S1 zero in both signs, S2 infinity,
+S1 infinity, S2 zero, 0/0, Inf/Inf, quiet and signaling NaNs with distinct
+payloads in S1 and S2, both-signaling S2 priority, an S0 NaN copied by magnitude,
+the `-1075`/`-1076` exponent boundary, and equal, opposite and mixed S1/S2 signs.
+Five one-line mutations must report `mismatch`: inverted sign XOR, reversed NaN
+priority, non-canonical 0/0, lost signed zero, and swapped S1/S2 special cases.
+The translation controls cover the refusals above, including the masked-region,
+sample-overlap and unknown-denormal-mode cases, and accept an exact
+destination/source overlap.
+
+```powershell
+.\tools\dev.ps1
+cmake --preset dev -DINTAKE_PYTHON=C:/Users/rolandedi/dev/labs/xbox-recomp/Xbox2Windows/out/pe-env/Scripts/python.exe
+cmake --build --preset dev
+ctest --preset dev --no-tests=error -R '^pixel_aot_div_fixup_f64_' -V
+```
+
+The controls (`python -B tests/pixel_aot_check.py`), `tests/form_coverage_check.py`
+and `tests/rdna2_tools_check.py` (161 tests, 19 capability skips) passed locally.
+Both CTest draws passed and the five mutation lines each reported `mismatch` on
+WARP and on hardware. WARP was Microsoft Basic Render Driver `10.0.26100.10068`
+(`1414:008c`); the hardware run used an AMD Radeon RX 9060 XT (`1002:7590`,
+driver `32.0.32029.2010`) on Windows 11 build `26300.0`, with DXC `1.8.2502.11`
+and `debug_layer=unavailable`. The test writes only `v_div_fixup_f64` to
+`FORM_COVERAGE_RECORD`; `gfx_forms` maps that record to `("VOP3",
+"v_div_fixup_f64")` in both `gfx1013.tsv` and `rdna2.tsv`, so the expected delta
+is +1 form in each reference (`gfx1013` and `gfx1030`).
+`tests/form_coverage_check.py` pins exactly that form and leaves
+`v_div_fixup_f16`, `v_div_fixup_f32`, `v_div_fmas_f32` and `v_div_scale_f32`
+uncovered.
+
+The Python reference (`div_fixup64_words`) is transcribed from the same ISA
+pseudocode, so the draw pins the translator's model against the desktop adapters;
+it is not a console-hardware measurement. The lowering reads the encoded 11-bit
+exponent fields, as the existing f32 lowering does; operands whose exponent field
+is zero (subnormals) are not part of the draw, so their interaction with the
+`-1075` rule remains unmeasured. The S0
+NaN row follows the ISA default (`abs(S0)`); a console run that differs on a NaN
+quotient would be recorded as a mismatch, not silently accepted.
