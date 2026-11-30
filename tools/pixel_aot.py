@@ -1761,6 +1761,43 @@ uint2 r64a_fma(uint alo, uint ahi, uint blo, uint bhi, uint clo, uint chi) {
     return r64a_round(window, biasbig - 128 + (int)drop, sign, tail);
 }
 """,
+    "frexp_exp64": """// v_frexp_exp_i32_f64: the signed exponent of the normalized binary64 significand, from the raw (low,
+// high) words. Zero, infinity and NaN give 0; a normal gives exp - 1022; a subnormal uses the same six-step
+// shift search as v_ldexp_f64, giving 1 - steps - 1022. Pure 32-bit integer arithmetic only.
+int frexp_exp64(uint lo, uint hi) {
+    uint exponent = (hi >> 20) & 0x7ffu;
+    if (exponent == 0x7ffu || ((hi & 0x7fffffffu) == 0u && lo == 0u)) return 0;
+    if (exponent != 0u) return (int)exponent - 1022;
+    uint mh = hi & 0xfffffu;
+    uint ml = lo;
+    uint steps = 0u;
+    if (mh == 0u && ml < 2097152u) { mh = ml; ml = 0u; steps += 32u; }
+    if (mh < 32u) { mh = (mh << 16u) | (ml >> 16u); ml = ml << 16u; steps += 16u; }
+    if (mh < 8192u) { mh = (mh << 8u) | (ml >> 24u); ml = ml << 8u; steps += 8u; }
+    if (mh < 131072u) { mh = (mh << 4u) | (ml >> 28u); ml = ml << 4u; steps += 4u; }
+    if (mh < 524288u) { mh = (mh << 2u) | (ml >> 30u); ml = ml << 2u; steps += 2u; }
+    if (mh < 1048576u) { mh = (mh << 1u) | (ml >> 31u); ml = ml << 1u; steps += 1u; }
+    return (int)(53u - steps) - 1074;
+}""",
+    "frexp_mant64": """// v_frexp_mant_f64: the normalized binary64 significand in (-1, -0.5] U [0.5, 1), from the raw
+// (low, high) words. Zero, infinity and NaN pass their words unchanged; a normal keeps its 52-bit field
+// under the 0x3FE00000 exponent; a subnormal uses the same six-step normalizer as frexp_exp64.
+uint2 frexp_mant64(uint lo, uint hi) {
+    uint exponent = (hi >> 20) & 0x7ffu;
+    if (exponent == 0x7ffu || ((hi & 0x7fffffffu) == 0u && lo == 0u)) return uint2(lo, hi);
+    uint mh = hi & 0xfffffu;
+    uint ml = lo;
+    if (mh == 0u && ml < 2097152u) { mh = ml; ml = 0u; }
+    if (mh < 32u) { mh = (mh << 16u) | (ml >> 16u); ml = ml << 16u; }
+    if (mh < 8192u) { mh = (mh << 8u) | (ml >> 24u); ml = ml << 8u; }
+    if (mh < 131072u) { mh = (mh << 4u) | (ml >> 28u); ml = ml << 4u; }
+    if (mh < 524288u) { mh = (mh << 2u) | (ml >> 30u); ml = ml << 2u; }
+    if (mh < 1048576u) { mh = (mh << 1u) | (ml >> 31u); ml = ml << 1u; }
+    uint sign = hi & 0x80000000u;
+    uint field_hi = exponent == 0u ? (mh & 0xfffffu) : (hi & 0xfffffu);
+    uint field_lo = exponent == 0u ? ml : lo;
+    return uint2(field_lo, sign | 0x3fe00000u | field_hi);
+}""",
     "s_lshl_b64": (
         "uint2 s_lshl_b64(uint2 v, uint s) {\n"
         "    s &= 63u;\n"
@@ -8907,6 +8944,64 @@ def lower(instructions, texture_sgpr, interp_sgpr, sampler, constant_descriptor=
             vector[dst] = f"alu{i}"
             lines.append(f"    precise float alu{i} = asfloat({expression});")
 
+        elif m := match(r"v_frexp_(exp_i32|mant)_f64_(?:dpp|sdwa).*"):
+            raise ValueError("unsupported binary64 frexp DPP or SDWA encoding")
+
+        elif m := match(r"v_frexp_(exp_i32|mant)_f64_e64 (.+)"):
+            kind, rest = m.groups()
+            name = f"v_frexp_{kind}_f64"
+            exp_op = kind == "exp_i32"
+            # The final modifiers are refused before the operands, so a clamp or omod spelling cannot be mistaken
+            # for a source token. A destination or source modifier is refused below.
+            if not (parsed := re.fullmatch(r"([^,\s]+), ([^,\s]+)(.*)", rest)):
+                raise ValueError(f"unsupported {name} operands")
+            dst, src, tail = parsed.groups()
+            if tail.strip():
+                raise ValueError(f"unsupported {name} clamp, omod or op_sel")
+            if src.startswith(("-", "|", "abs(", "neg(")) or src.endswith("|"):
+                raise ValueError(f"unsupported {name} source modifiers")
+            if half_denorm != HALF_DENORM_PRESERVE:
+                raise ValueError("binary64 denormal mode unknown at entry")
+            if mask != "entry":
+                raise ValueError("Invalid binary64 frexp")
+            if exp_op:
+                if not (dst_match := re.fullmatch(r"v(\d+)", dst)) or int(dst_match[1]) > 255:
+                    raise ValueError(f"{name} requires a 32-bit VGPR destination")
+                written = [dst]
+            else:
+                if not (dst_match := re.fullmatch(r"v\[(\d+):(\d+)\]", dst)):
+                    raise ValueError(f"{name} requires a 64-bit VGPR destination pair")
+                first, last = int(dst_match[1]), int(dst_match[2])
+                if last != first + 1 or first > 254:
+                    raise ValueError(f"{name} requires a 64-bit VGPR destination pair")
+                written = [f"v{first}", f"v{last}"]
+            if any(reg in sample_dest for reg in written):
+                raise ValueError("Write overlaps an outstanding sample")
+            # Sources are the register pairs the pixel binary64 forms accept: a consecutive VGPR pair up to
+            # v[254:255], or an even-aligned SGPR pair up to s[104:105]. Literals, inline constants and
+            # modifiers are not accepted.
+            if (pair := re.fullmatch(r"v\[(\d+):(\d+)\]", src)):
+                first, last = int(pair[1]), int(pair[2])
+                if last != first + 1 or first > 254:
+                    raise ValueError(f"{name} requires a 64-bit register pair for S0")
+                names = (f"v{first}", f"v{last}")
+            elif re.fullmatch(r"s\[\d+:\d+\]", src):
+                names = tuple(sgpr_pair(src))
+            else:
+                raise ValueError(f"{name} requires a 64-bit register pair for S0")
+            lo = int_operand(names[0], scalar, vector, pending, sample_dest, signed=False)
+            hi = int_operand(names[1], scalar, vector, pending, sample_dest, signed=False)
+            if exp_op:
+                helpers.add("frexp_exp64")
+                vector[dst] = f"alu{i}"
+                lines.append(f"    precise float alu{i} = asfloat(frexp_exp64({lo}, {hi}));")
+            else:
+                helpers.add("frexp_mant64")
+                vector[written[0]] = f"alu{i}l"
+                vector[written[1]] = f"alu{i}h"
+                lines.append(f"    uint2 fr{i} = frexp_mant64({lo}, {hi});")
+                lines.append(f"    precise float alu{i}l = asfloat(fr{i}.x);")
+                lines.append(f"    precise float alu{i}h = asfloat(fr{i}.y);")
         elif m := match(r"v_frexp_exp_i32_f32(?:_e32|_e64)? (v\d+), ([^,]+)"):
             dst, src = m.groups()
             if mask != "entry":

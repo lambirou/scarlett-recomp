@@ -2520,6 +2520,38 @@ def check_smem_atomic_forms():
     stripped = forms - {"s_atomic_add"}
     assert ("SMEM", "s_atomic_add") not in fc.gfx_forms(stripped, gfx)
     assert set(compute.SMEM_ATOMIC_FORMS) == forms
+def check_frexp_f64_forms():
+    """The two VOP3 binary64 frexp forms count only through their pixel fixtures; the VOP1 spellings and the
+    neighbouring f64 forms stay outside. Adding the two fixtures to a baseline of other f64 programs must add
+    exactly one row per form in each reference."""
+    import pixel_aot_check as pixel
+    saved = set(pixel.ACCEPTED)
+    pixel.ACCEPTED.clear()
+    try:
+        forms = {("VOP3", "v_frexp_exp_i32_f64_e64"), ("VOP3", "v_frexp_mant_f64_e64")}
+        neighbours = {
+            ("VOP1", "v_frexp_exp_i32_f64"), ("VOP1", "v_frexp_mant_f64"),
+            ("VOP3", "v_fract_f64_e64"), ("VOP3", "v_ldexp_f64"),
+            ("VOP3", "v_min_f64"), ("VOP3", "v_max_f64"),
+            ("VOP3", "v_cvt_f64_f32_e64"), ("VOP3", "v_cvt_f32_f64_e64"),
+        }
+        for name in ("gfx1013.tsv", "rdna2.tsv"):
+            reference = fc.load_reference(name)
+            assert forms <= reference, (name, sorted(forms - reference))
+            assert neighbours <= reference, (name, sorted(neighbours - reference))
+            pixel.ACCEPTED.clear()
+            pixel.translate_f64(pixel.cmpf64_program("e32", 0))
+            baseline = fc.gfx_forms(pixel.ACCEPTED, reference)
+            assert not forms & baseline, (name, sorted(forms & baseline))
+            pixel.translate_f64(pixel.frexp64_exp_program())
+            pixel.translate_f64(pixel.frexp64_mant_program())
+            covered = fc.gfx_forms(pixel.ACCEPTED, reference)
+            assert forms <= covered, (name, sorted(forms - covered))
+            assert covered - baseline == forms, (name, sorted(covered - baseline - forms))
+            assert not neighbours & covered, (name, sorted(neighbours & covered))
+    finally:
+        pixel.ACCEPTED.clear()
+        pixel.ACCEPTED.update(saved)
 
 
 def check_f64_minmax_ldexp_forms():
@@ -2713,6 +2745,7 @@ if __name__ == "__main__":
     check_sample_depth_cl_coverage()
     check_ds_src2_coverage()
     check_smem_atomic_forms()
+    check_frexp_f64_forms()
     check_f64_minmax_ldexp_forms()
     check_f64_round_forms()
     check_f64_arith_forms()

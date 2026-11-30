@@ -5459,6 +5459,338 @@ def check_cmpf64_draw(directory, compiler, renderer, backend):
             raise AssertionError(f"Mutating {label} escaped detection")
 
 
+# binary64 frexp in the pixel path (v_frexp_exp_i32_f64 and v_frexp_mant_f64, VOP3 e64). The model transcribes
+# the direct-compute lowering: the same keep rule, the 1022 exponent bias and the six-step normalizer. Zero,
+# infinity and NaN give exponent 0 and pass their mantissa words unchanged; the lowering uses no HLSL double,
+# no 64-bit integer and no floating-point comparison. src/tests are register pairs only: every literal, source
+# modifier, clamp/omod/op_sel, DPP/SDWA spelling and non-entry mask is refused.
+FREXP64_VALUES = tuple(sorted({
+    0x0000000000000000, 0x8000000000000000,  # +-0.0
+    0x0000000000000001, 0x8000000000000001,  # +-MIN_SUB, exp -1073
+    0x0000000000000002, 0x8000000000000002,  # +-2^-1073
+    0x0000000000000003, 0x8000000000000003,  # +-3 * 2^-1074 (odd normalizer steps)
+    0x0000000000000005, 0x8000000000000005,
+    0x0000000000000007, 0x8000000000000007,
+    0x00000000000000ff, 0x80000000000000ff,
+    0x0000000000100000, 0x8000000000100000,  # +-2^-1054, the k=32 step
+    0x00000000001fffff, 0x80000000001fffff,  # +-2097151 * 2^-1074, the k=32 threshold below
+    0x0000000000200000, 0x8000000000200000,  # +-2097152 * 2^-1074, the k=32 threshold exactly
+    0x0000000000200001, 0x8000000000200001,  # +-2097153 * 2^-1074, just above the k=32 threshold
+    0x0000001000000000, 0x8000001000000000,  # +-2^-1042, the k=16 step
+    0x0000100000000000, 0x8000100000000000,  # +-2^-1034, the k=8 step
+    0x0001000000000000, 0x8001000000000000,  # +-2^-1030, the k=4 step
+    0x0004000000000000, 0x8004000000000000,  # +-2^-1028, the k=2 step
+    0x0008000000000000, 0x8008000000000000,  # +-2^-1027, the k=1 step
+    0x000fffffffffffff, 0x800fffffffffffff,  # +-MAX_SUB
+    0x0010000000000000, 0x8010000000000000,  # +-MIN_NORM
+    0x0010000000000001, 0x8010000000000001,  # +-MIN_NORM + 1 ulp
+    0x0010000000000002, 0x8010000000000002,  # +-MIN_NORM + 2 ulp
+    0x0020000000000000, 0x8020000000000000,  # +-2^-1021
+    0x3fdfffffffffffff, 0xbfdfffffffffffff,  # +-(0.5 - 1 ulp)
+    0x3fe0000000000000, 0xbfe0000000000000,  # +-0.5
+    0x3fe0000000000001, 0xbfe0000000000001,  # +-(0.5 + 1 ulp)
+    0x3fe8000000000000, 0xbfe8000000000000,  # +-0.75
+    0x3fefffffffffffff, 0xbfefffffffffffff,  # +-(1 - 1 ulp)
+    0x3ff0000000000000, 0xbff0000000000000,  # +-1.0
+    0x3ff0000000000001, 0xbff0000000000001,  # +-(1.0 + 1 ulp)
+    0x3ff8000000000000, 0xbff8000000000000,  # +-1.5
+    0x4000000000000000, 0xc000000000000000,  # +-2.0
+    0x4008000000000000, 0xc008000000000000,  # +-3.0
+    0x4010000000000000, 0xc010000000000000,  # +-4.0
+    0x4059000000000000, 0xc059000000000000,  # +-100.0
+    0x4120000000000000, 0xc120000000000000,  # +-2^19
+    0x42e0000000000000, 0xc2e0000000000000,  # +-2^40
+    0x4320000000000000, 0xc320000000000000,  # +-2^51
+    0x4330000000000000, 0xc330000000000000,  # +-2^52
+    0x4340000000000000, 0xc340000000000000,  # +-2^53
+    0x7fefffffffffffff, 0xffefffffffffffff,  # +-DBL_MAX
+    0x7ff0000000000000, 0xfff0000000000000,  # +-Inf
+    0x7ff8000000000000, 0xfff8000000000000,  # +-qNaN
+    0x7ff4000000000000, 0xfff4000000000000,  # +-sNaN
+    0x7ff8000000001234, 0xfff8000000001234,  # +-qNaN with payload
+    0x7ff0000000000001, 0xfff0000000000001,  # +-sNaN with payload
+}))
+FREXP64_MUTATIONS = ("bias1023", "sub1", "k32", "k4", "mant1023", "nan_canon", "no_keep", "mask",
+                     "lo_drop", "zero_mant", "swapped")
+
+
+def is_nan64(bits):
+    return (bits >> 52) & 0x7ff == 0x7ff and bits & ((1 << 52) - 1)
+
+
+def frexp64_model(bits, op, mutation=None):
+    """Bit-level binary64 frexp, transcribing the direct-compute lowering's keep rule and six-step normalizer.
+
+    The model mode cross-checks it against frexp64_ref; each self-mutation flips one boundary so the audit can pin
+    the guard it kills. 'swapped' models a lowering that reads the high word where the low word belongs and vice
+    versa; 'zero_mant' models a keep path that rewrites a zero/Inf/NaN mantissa instead of passing it through.
+    """
+    lo, hi = bits & 0xffffffff, bits >> 32
+    if mutation == "swapped":
+        lo, hi = hi, lo
+    sign = hi & 0x80000000
+    exponent = (hi >> 20) & 0x7ff
+    keep = exponent == 0x7ff or ((hi & 0x7fffffff) == 0 and lo == 0)
+    if mutation == "no_keep":
+        keep = False
+    mh, ml, steps = hi & 0xfffff, 0 if mutation == "lo_drop" else lo, 0
+    for k in (32, 16, 8, 4, 2, 1):
+        if k == 32:
+            low = mh == 0 and ml < (2097151 if mutation == "k32" else 2097152)
+        else:
+            low = mh < (1 << (21 - k))
+        if mutation == "k4" and k == 4:
+            low = False
+        if low:
+            if k == 32:
+                mh, ml = ml, 0
+            else:
+                mh, ml = ((mh << k) | (ml >> (32 - k))) & 0xffffffff, (ml << k) & 0xffffffff
+            steps += k
+    if op == "exp":
+        if keep:
+            return 0
+        if exponent == 0:
+            e = -steps - 1022 if mutation == "sub1" else (53 - steps) - 1074
+            return e & 0xffffffff
+        return (exponent - (1023 if mutation == "bias1023" else 1022)) & 0xffffffff
+    if keep:
+        if mutation == "zero_mant":
+            return 0x3fe0000000000000
+        if mutation == "nan_canon" and exponent == 0x7ff and bits & ((1 << 52) - 1):
+            return sign | 0x7ff8000000000000
+        return bits
+    if exponent == 0:
+        field_hi = mh if mutation == "mask" else mh & 0xfffff
+        field_lo = ml
+    else:
+        field_hi, field_lo = hi & 0xfffff, lo
+    biased = 0x3ff00000 if mutation == "mant1023" else 0x3fe00000
+    out_hi = sign | biased | field_hi
+    return ((out_hi & 0xffffffff) << 32) | field_lo
+
+
+def frexp64_ref(bits, op):
+    """Independent reference: math.frexp for finite nonzero values; zero, Inf and NaN keep the exponent 0 and
+    pass the mantissa unchanged."""
+    if is_nan64(bits) or ((bits >> 52) & 0x7ff) == 0x7ff or (bits & 0x7fffffffffffffff) == 0:
+        return 0 if op == "exp" else bits
+    mantissa, exponent = math.frexp(struct.unpack("<d", struct.pack("<Q", bits))[0])
+    if op == "exp":
+        return exponent & 0xffffffff
+    return struct.unpack("<Q", struct.pack("<d", mantissa))[0]
+
+
+def frexp64_table(mutation=None):
+    return tuple(frexp64_model(value, op, mutation) for value in FREXP64_VALUES for op in ("exp", "mant"))
+
+
+def frexp64_prefix():
+    return [f"v_mov_b32_e32 v{18 + n}, s{44 + n}" for n in range(4)]
+
+
+def frexp64_exp_program(body=None):
+    """Exponent of A in channels 0/1 (SGPR and VGPR pair) and of B in channels 2/3."""
+    body = ["v_frexp_exp_i32_f64_e64 v12, s[44:45]",
+            "v_frexp_exp_i32_f64_e64 v13, v[18:19]",
+            "v_frexp_exp_i32_f64_e64 v14, s[46:47]",
+            "v_frexp_exp_i32_f64_e64 v15, v[20:21]"] if body is None else body
+    return uncompressed_export(frexp64_prefix() + body)
+
+
+def frexp64_mant_program(body=None):
+    """Mantissa pair of A in channels 0/1 (SGPR source) and of B in channels 2/3 (VGPR source)."""
+    body = ["v_frexp_mant_f64_e64 v[12:13], s[44:45]",
+            "v_frexp_mant_f64_e64 v[14:15], v[20:21]"] if body is None else body
+    return uncompressed_export(frexp64_prefix() + body)
+
+
+def frexp64_controls_program():
+    """Both ops, both source banks, the v255 exponent destination and the v[254:255] mantissa pair."""
+    return uncompressed_export([
+        *frexp64_prefix(),
+        "v_frexp_exp_i32_f64_e64 v24, s[44:45]",
+        "v_frexp_mant_f64_e64 v[26:27], s[46:47]",
+        "v_frexp_exp_i32_f64_e64 v25, v[19:20]",
+        "v_frexp_exp_i32_f64_e64 v255, v[18:19]",
+        "v_mov_b32_e32 v12, v255",
+        "v_frexp_mant_f64_e64 v[254:255], v[20:21]",
+        "v_mov_b32_e32 v13, v254",
+        "v_mov_b32_e32 v14, v255",
+        "v_add_nc_u32_e32 v15, 1, v24",
+        "v_cmp_lt_f64_e64 vcc_lo, v[26:27], v[18:19]",
+        "v_cndmask_b32_e32 v16, 0, 1.0, vcc_lo",
+        "v_mov_b32_e32 v17, v26",
+    ])
+
+
+def frexp64_case(a, b, op):
+    if op == "exp":
+        ea, eb = frexp64_model(a, "exp"), frexp64_model(b, "exp")
+        return tuple(as_float(word) for word in (ea, ea, eb, eb))
+    ma, mb = frexp64_model(a, "mant"), frexp64_model(b, "mant")
+    return tuple(as_float(word) for word in (ma & 0xffffffff, ma >> 32, mb & 0xffffffff, mb >> 32))
+
+
+def check_frexp_f64_controls():
+    """Source-built controls for the two VOP3 binary64 frexp forms: model, exact pins, readers and refusals."""
+    for bits in FREXP64_VALUES:
+        for op in ("exp", "mant"):
+            got, want = frexp64_model(bits, op), frexp64_ref(bits, op)
+            if op == "mant" and is_nan64(bits):
+                assert is_nan64(got), (hex(bits), op, hex(got))
+            else:
+                assert got == want, (hex(bits), op, hex(got), hex(want))
+    canonical = frexp64_table()
+    for mutation in FREXP64_MUTATIONS:
+        assert frexp64_table(mutation) != canonical, mutation
+    # Exact rows: zero keeps both mantissa words, 1.0 is 0.5 * 2^1, the smallest subnormal is 0.5 * 2^-1073,
+    # DBL_MAX is below 1.0 * 2^1024, and a NaN payload passes through unchanged.
+    assert frexp64_model(0x0000000000000000, "exp") == 0
+    assert frexp64_model(0x8000000000000000, "mant") == 0x8000000000000000
+    assert frexp64_model(0x3ff0000000000000, "exp") == 1
+    assert frexp64_model(0x3ff0000000000000, "mant") == 0x3fe0000000000000
+    assert frexp64_model(0x0000000000000001, "exp") == 0xfffffbcf
+    assert frexp64_model(0x0000000000000001, "mant") == 0x3fe0000000000000
+    assert frexp64_model(0x7fefffffffffffff, "exp") == 1024
+    assert frexp64_model(0x7ff0000000000000, "exp") == 0
+    assert frexp64_model(0x7ff8000000001234, "mant") == 0x7ff8000000001234
+
+    program = frexp64_controls_program()
+    source = translate_f64(program)
+    exp_line = "v_frexp_exp_i32_f64_e64 v24, s[44:45]"
+    exp_index = program.index(exp_line)
+    assert (f"    precise float alu{exp_index} = "
+            "asfloat(frexp_exp64(params[0].w, params[1].x));\n") in source
+    mant_line = "v_frexp_mant_f64_e64 v[26:27], s[46:47]"
+    mant_index = program.index(mant_line)
+    assert f"    uint2 fr{mant_index} = frexp_mant64(params[1].y, params[1].z);\n" in source
+    assert f"    precise float alu{mant_index}l = asfloat(fr{mant_index}.x);\n" in source
+    assert f"    precise float alu{mant_index}h = asfloat(fr{mant_index}.y);\n" in source
+    for needle in ("2097152u", "mh < 32u", "mh < 8192u", "mh < 131072u", "mh < 524288u", "mh < 1048576u",
+                   "return (int)(53u - steps) - 1074;", "0x3fe00000u", "0xfffffu", "0x7ffu", "- 1022"):
+        assert needle in source, needle
+    helper_text = source[source.index("int frexp_exp64"):source.index("cbuffer Constants")]
+    assert "firstbithigh" not in helper_text
+    main_text = source.split("uint4 main", 1)[1]
+    for banned in ("double", "int64_t", "uint64_t", "fcmp"):
+        assert banned not in main_text, banned
+
+    def error(line, message):
+        expect_value_error(translate_f64, uncompressed_export(frexp64_prefix() + [line]), message)
+
+    exp_dest = "v_frexp_exp_i32_f64 requires a 32-bit VGPR destination"
+    mant_dest = "v_frexp_mant_f64 requires a 64-bit VGPR destination pair"
+    for line in ("v_frexp_exp_i32_f64_e64 v[12:13], s[44:45]",
+                 "v_frexp_exp_i32_f64_e64 s12, s[44:45]",
+                 "v_frexp_exp_i32_f64_e64 v256, s[44:45]"):
+        error(line, exp_dest)
+    for line in ("v_frexp_mant_f64_e64 v12, s[44:45]",
+                 "v_frexp_mant_f64_e64 s[12:13], s[44:45]",
+                 "v_frexp_mant_f64_e64 v[255:256], s[44:45]",
+                 "v_frexp_mant_f64_e64 v[254:256], s[44:45]"):
+        error(line, mant_dest)
+    for tail, name in ((" clamp", "v_frexp_exp_i32_f64"), (" mul:2", "v_frexp_exp_i32_f64"),
+                       (" div:2", "v_frexp_mant_f64"), (" op_sel:[0,1,0]", "v_frexp_mant_f64")):
+        error(f"{name}_e64 v12, s[44:45]{tail}" if name.endswith("exp_i32_f64")
+              else f"{name}_e64 v[12:13], s[44:45]{tail}", f"unsupported {name} clamp, omod or op_sel")
+    for src in ("-s[44:45]", "|s[44:45]|", "-|s[44:45]|", "abs(s[44:45])", "neg(s[44:45])"):
+        error(f"v_frexp_mant_f64_e64 v[12:13], {src}", "unsupported v_frexp_mant_f64 source modifiers")
+    invalid_source = "v_frexp_exp_i32_f64 requires a 64-bit register pair for S0"
+    for src in ("0", "1", "1.0", "0x3ff00000", "240", "v18", "s44", "v[18:20]", "v[255:256]", "v[18:18]"):
+        error(f"v_frexp_exp_i32_f64_e64 v12, {src}", invalid_source)
+    error("v_frexp_exp_i32_f64_e64 v12, s[45:46]", "Invalid 64-bit scalar register pair: s[45:46]")
+    error("v_frexp_exp_i32_f64_e64 v12, s[105:106]", "Invalid 64-bit scalar register pair: s[105:106]")
+    error("v_frexp_exp_i32_f64_e32 v12, v[18:19]", "Unsupported instruction")
+    error("v_frexp_mant_f64_dpp v[12:13], v[18:19] quad_perm:[0,1,2,3] row_mask:0xf bank_mask:0xf",
+          "unsupported binary64 frexp DPP or SDWA encoding")
+    error("v_frexp_exp_i32_f64_sdwa v12, v18 dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:DWORD",
+          "unsupported binary64 frexp DPP or SDWA encoding")
+    expect_value_error(translate_int, uncompressed_export(
+        frexp64_prefix() + ["v_frexp_exp_i32_f64_e64 v24, s[44:45]"]),
+        "binary64 denormal mode unknown at entry")
+
+    base = with_constants([])
+    wqm = base.index("s_wqm_b64 exec, exec") + 1
+    expect_value_error(translate_f64, base[:wqm] + ["v_frexp_exp_i32_f64_e64 v20, s[44:45]"] + base[wqm:],
+                       "Invalid binary64 frexp")
+    wait = base.index("s_waitcnt vmcnt(0)")
+    expect_value_error(translate_f64, base[:wait] + ["v_frexp_exp_i32_f64_e64 v12, s[44:45]"] + base[wait:],
+                       "Write overlaps an outstanding sample")
+    expect_value_error(translate_f64, base[:wait] + ["v_frexp_mant_f64_e64 v[20:21], v[12:13]"] + base[wait:],
+                       "Sample used before vmcnt wait")
+    load = base.index("s_buffer_load_dwordx4 s[44:47], s[44:47], 0xc")
+    lgkm = base.index("s_waitcnt lgkmcnt(0)", load)
+    expect_value_error(translate_f64, base[:lgkm] + ["v_frexp_exp_i32_f64_e64 v20, s[44:45]"] + base[lgkm:],
+                       "Constant read before load completion")
+
+
+def check_frexp_f64_draws(directory, compiler, renderer, backend):
+    """Draw the exact exponent and mantissa words on WARP or hardware, then four helper mutations.
+
+    Constants s44..s47 carry two arbitrary doubles. The exponent shader returns exponent(A) twice, once from the
+    SGPR pair and once from a VGPR copy, and exponent(B) twice the same way; the mantissa shader returns the two
+    words of mantissa(A) from the SGPR pair and of mantissa(B) from the VGPR pair. The integer target compares all
+    words exactly, including NaN payloads and signed zeros. This pins the translator's model on the desktop adapter;
+    it is not evidence for gfx1013 or gfx1030 hardware.
+    """
+    source_path = directory / "frexp64.hlsl"
+    shader = directory / "frexp64.cso"
+    listing = directory / "frexp64.ll"
+
+    def build(text):
+        source_path.write_text(text, encoding="ascii")
+        compile_shader(compiler, source_path, shader, listing=listing)
+        dxil = "\n".join(line for line in listing.read_text(encoding="utf-8").splitlines()
+                          if not line.startswith("target datalayout"))
+        for banned in ("double", "i64", "fcmp"):
+            assert banned not in dxil, banned
+
+    def write_cases(op, tag):
+        paths = []
+        values = FREXP64_VALUES
+        for index in range(0, len(values), 2):
+            a = values[index]
+            b = values[index + 1] if index + 1 < len(values) else 0
+            constants = bytearray(256)
+            struct.pack_into("<4I", constants, 12, a & 0xffffffff, a >> 32, b & 0xffffffff, b >> 32)
+            path = directory / f"frexp64-{tag}-{index // 2}.case"
+            write_case(path, bytes(constants), frexp64_case(a, b, op), integer_rt=True)
+            paths.append(path)
+        return paths
+
+    build(translate_f64(frexp64_exp_program()))
+    run_pixel_batch(renderer, backend, shader, [(path, "pass") for path in write_cases("exp", "exp")])
+    build(translate_f64(frexp64_mant_program()))
+    run_pixel_batch(renderer, backend, shader, [(path, "pass") for path in write_cases("mant", "mant")])
+
+    exp_text = translate_f64(frexp64_exp_program())
+    mant_text = translate_f64(frexp64_mant_program())
+    mutations = (
+        ("unbiased exponent", exp_text, "return (int)exponent - 1022;", "return (int)exponent - 1023;",
+         "exp", 0x3ff0000000000000),
+        ("normalization shift lost", exp_text,
+         "if (mh < 131072u) { mh = (mh << 4u) | (ml >> 28u); ml = ml << 4u; steps += 4u; }", "",
+         "exp", 0x0000000000000001),
+        ("zero mantissa modified", mant_text,
+         "if (exponent == 0x7ffu || ((hi & 0x7fffffffu) == 0u && lo == 0u)) return uint2(lo, hi);",
+         "if (exponent == 0x7ffu || ((hi & 0x7fffffffu) == 0u && lo == 0u)) return uint2(0u, 0x3fe00000u);",
+         "mant", 0x0000000000000000),
+        ("wrong word read", exp_text, "int frexp_exp64(uint lo, uint hi) {",
+         "int frexp_exp64(uint hi, uint lo) {", "exp", 0x3ff0000000000000),
+    )
+    for label, lowered, old, new, op, value in mutations:
+        assert lowered.count(old) == 1, label
+        build(lowered.replace(old, new))
+        constants = bytearray(256)
+        struct.pack_into("<4I", constants, 12, value & 0xffffffff, value >> 32, 0, 0)
+        path = directory / f"frexp64-mutant-{op}-{label.replace(' ', '-')}.case"
+        write_case(path, bytes(constants), frexp64_case(value, 0, op), integer_rt=True)
+        statuses, _ = run_pixel_batch_statuses(renderer, backend, shader, [path])
+        if statuses != ["mismatch"]:
+            raise AssertionError(f"Mutating {label} escaped detection")
+
+
 # The SDWA comparisons with whole-dword selections repeat the 16-predicate draws, including NaN on either side.
 # For each group a reference that inverts the unordered (NaN) result must report a mismatch.
 DIV64_POS_ZERO = (0x00000000, 0x00000000)
@@ -35663,6 +35995,16 @@ def main():
         if mode == "draw-bitset64":
             try:
                 return check_scalar_bitset64_draw(directory, *args)
+            except subprocess.CalledProcessError as error:
+                if error.returncode == 77 and str(error.cmd[0]) == str(args[1]):
+                    return 77
+                raise
+        if mode == "controls-frexp-f64":
+            check_frexp_f64_controls()
+            return 0
+        if mode == "draw-frexp-f64":
+            try:
+                return check_frexp_f64_draws(directory, *args)
             except subprocess.CalledProcessError as error:
                 if error.returncode == 77 and str(error.cmd[0]) == str(args[1]):
                     return 77

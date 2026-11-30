@@ -87,6 +87,12 @@ float-versus-integer modifier validation. This removes the `unimplemented direct
 diagnostic, ranked #8 in the #3224 census at 24,469 dispatches, for those ops.
 [Experiment and checks](experiments/direct-sdwa-profiles.md)
 
+## VOP3 binary64 frexp in the pixel AOT path
+
+`v_frexp_exp_i32_f64_e64` and `v_frexp_mant_f64_e64` now lower with the direct-compute bit model (no HLSL
+double, 64-bit integer or floating-point comparison) and are covered by source-built controls plus WARP and
+hardware exact-word draws. [Experiment and checks](experiments/pixel-frexp-f64.md)
+
 ## Guest logical 64-bit shift sources in direct compute
 
 Logical 64-bit shifts accept sign-extended inline integers, zero-extended

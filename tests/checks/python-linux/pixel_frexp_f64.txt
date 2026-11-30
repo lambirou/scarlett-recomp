@@ -1,0 +1,2 @@
+# VOP3 binary64 frexp in the pixel path: bit model, exact pins and refusals (no GPU or LLVM).
+tests/pixel_aot_check.py controls-frexp-f64
