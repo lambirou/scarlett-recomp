@@ -2272,7 +2272,7 @@ def check_gather4_variant_coverage():
 
 def check_sample_cl_coverage():
     """The eight non-depth compute sample _cl forms count from their own record; the depth _d_cl/_cd_cl
-    families, the plain and non-cl sample forms, and the BVH forms stay uncovered."""
+    families count from their own record, and the plain and non-cl sample and BVH forms stay uncovered."""
     forms = {
         "image_sample_cl", "image_sample_cl_o", "image_sample_b_cl", "image_sample_b_cl_o",
         "image_sample_c_cl", "image_sample_c_cl_o", "image_sample_c_b_cl", "image_sample_c_b_cl_o",
@@ -2300,6 +2300,46 @@ def check_sample_cl_coverage():
             assert measured["covered"] == 0, state
     assert not neighbours & fc.gfx_forms(forms, gfx)
     assert len(fc.gfx_forms(forms - {"image_sample_cl"}, gfx)) == 7
+
+
+def check_sample_depth_cl_coverage():
+    """The twenty depth and gradient compute sample forms count from their own record. The base, bias
+    and compare CL forms come from the non-depth record; the remaining sample and BVH forms stay
+    uncovered by this record."""
+    forms = {
+        "image_sample_c_cd", "image_sample_c_cd_cl", "image_sample_c_cd_cl_g16",
+        "image_sample_c_cd_cl_o", "image_sample_c_cd_cl_o_g16", "image_sample_c_cd_g16",
+        "image_sample_c_cd_o", "image_sample_c_cd_o_g16", "image_sample_c_d_cl",
+        "image_sample_c_d_cl_g16", "image_sample_c_d_cl_o", "image_sample_c_d_cl_o_g16",
+        "image_sample_cd_cl", "image_sample_cd_cl_g16", "image_sample_cd_cl_o",
+        "image_sample_cd_cl_o_g16", "image_sample_d_cl", "image_sample_d_cl_g16",
+        "image_sample_d_cl_o", "image_sample_d_cl_o_g16",
+    }
+    gfx = fc.load_reference("gfx1013.tsv")
+    rdna = fc.load_reference("rdna2.tsv")
+    expected = {("MIMG", form) for form in forms}
+    assert len(expected) == 20 and expected <= gfx and expected <= rdna
+    neighbours = {("MIMG", form) for _, form in gfx
+                  if form.startswith("image_sample") and form not in forms}
+    non_depth = {("MIMG", form) for form in (
+        "image_sample_cl", "image_sample_cl_o", "image_sample_b_cl", "image_sample_b_cl_o",
+        "image_sample_c_cl", "image_sample_c_cl_o", "image_sample_c_b_cl", "image_sample_c_b_cl_o")}
+    bvh = {("MIMG", form) for _, form in gfx if form.startswith("image_bvh")}
+    neighbours |= bvh
+    assert non_depth <= neighbours and bvh <= neighbours
+    assert not neighbours & expected
+    assert fc.gfx_forms(forms, gfx) == expected
+    assert not fc.gfx_forms(forms, gfx) & (non_depth | bvh)
+    test = "compute_store_aot_gfx1013_sample_depth_cl_warp"
+    with tempfile.TemporaryDirectory() as tmp:
+        root = sample_repo(tmp, {})
+        passed = fc.measure({test: "pass"}, root, {test: forms})["gfx1013"]
+        assert passed["covered"] == 20 and passed["fixture_forms_not_in_reference"] == []
+        for state in ("fail", "skip", "absent"):
+            results = {} if state == "absent" else {test: state}
+            measured = fc.measure(results, root, {test: forms})["gfx1013"]
+            assert measured["covered"] == 0, state
+    assert len(fc.gfx_forms(forms - {"image_sample_c_cd"}, gfx)) == 19
 
 
 def check_ds_src2_coverage():
@@ -2643,6 +2683,7 @@ if __name__ == "__main__":
     check_f16_pack_cndmask_forms()
     check_gather4_variant_coverage()
     check_sample_cl_coverage()
+    check_sample_depth_cl_coverage()
     check_ds_src2_coverage()
     check_smem_atomic_forms()
     check_f64_minmax_ldexp_forms()

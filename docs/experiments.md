@@ -5287,8 +5287,8 @@ lane-dependent operand is refused. A missing `--sample-clamp-mips`, a guarded
 lane, a second sample, altered descriptor or sampler words, non-finite or
 out-of-range operands and every other sample suffix (the plain/bias/compare/
 offset forms without `_cl`, the depth `_d_cl`/`_cd_cl`/`_g16` families and
-`_l`/`_lz`) are refused with their own message. The depth and BVH forms stay
-uncovered.
+`_l`/`_lz`) are refused with their own message. The depth forms count from
+their own record; the BVH forms stay uncovered.
 
 Sixteen source-built cases cover every form at texel centres, including
 positive, negative and fractional bias rows, minimum-LOD rows, a view that
@@ -5320,6 +5320,77 @@ from 25 to 33 (+8), and the same eight rows raise the gfx1030 reference from
 execution, a physical device with a debug layer, an `llvm-mc` round trip on
 this host, and the ISA's upper-bound wording for `_CL` remain outside the
 measured result.
+
+### gfx1013 depth and gradient sample CL variants
+
+The gfx1013 compute profile lowers the twenty depth and gradient MIMG sample
+forms `image_sample_c_cd`, `_c_cd_cl`, `_c_cd_cl_g16`, `_c_cd_cl_o`,
+`_c_cd_cl_o_g16`, `_c_cd_g16`, `_c_cd_o`, `_c_cd_o_g16`, `_c_d_cl`,
+`_c_d_cl_g16`, `_c_d_cl_o`, `_c_d_cl_o_g16`, `_cd_cl`, `_cd_cl_g16`,
+`_cd_cl_o`, `_cd_cl_o_g16`, `_d_cl`, `_d_cl_g16`, `_d_cl_o` and
+`_d_cl_o_g16`. They keep the `R32G32B32A32_FLOAT` SRV at `t0`, the intact
+eight-word descriptor and the constant four-word sampler that the sample-CL
+profile accepts: normalized clamp-to-edge, point XY and mip filtering,
+MIN_LOD 0, MAX_LOD at or above the last visible mip and zero LOD bias;
+comparison forms OR their function into word 0. `--sample-gradient-view
+WIDTH HEIGHT MIPS` declares the base dimensions and the visible mip count
+(1 to 16).
+
+RDNA 2 section 8.2.5 orders the address as packed offset, comparison
+reference, gradients, U, V and LOD clamp. The explicit and coarse forms take
+two coordinate slopes per screen axis, horizontal first; `_g16` packs U in
+the low half and V in the high half of each gradient word. The load-based
+model scales the statically known slopes by the base dimensions, takes the
+larger axis length, rounds the point-mip LOD to nearest, applies the clamp as
+the sample path's minimum LOD and loads the selected texel. The coarse forms
+require uniform slopes, so they share that result. Non-comparison forms take
+full DMASK 0xf and four destination VGPRs; comparison forms take red
+`dmask:0x1`, one destination VGPR and a finite reference in `[0, 1]`, and
+compare the reference against the selected red texel (`reference OP depth`).
+Lane-dependent slopes, coordinates, offsets, references and clamps are
+refused, as are a missing view declaration, a guarded lane, a second sample,
+altered descriptor or sampler words, a gradient LOD outside the view, and the
+base/bias/compare CL forms without `_d`/`_cd` or the BVH forms.
+
+Twenty-six source-built cases cover every form at texel centres: explicit
+gradient rows selecting mips 0, 1 and 2 (including a zero-gradient row),
+coarse-gradient rows, minimum-LOD rows, both offset axes and clamped edges,
+`_g16` packing, and LESS/EQUAL/LESS_EQUAL/GREATER/NOT_EQUAL/GREATER_EQUAL
+depth comparisons with references one binary32 step below, at and above the
+selected depth. Five output-sensitivity mutants must fail at the first word
+their own model predicts: dropping the gradient-selected mip (word 0),
+dropping the clamp (word 0), swapping the offset axes (word 0), inverting the
+comparison (word 0), and giving a coarse form the fine mip (word 0). A control
+also swaps the two binary16 halves of a `_g16` gradient word and requires the
+selected mip to fall from 2 to 0. The draw binds a 32x8 RGBA32 FLOAT view of
+three mips and uses `DXC cs_6_0`.
+
+```powershell
+.\tools\dev.ps1
+cmake --preset dev -DINTAKE_PYTHON=C:/Users/rolandedi/dev/labs/xbox-recomp/Xbox2Windows/out/pe-env/Scripts/python.exe
+cmake --build --preset dev --target offscreen_check -j 4
+ctest --preset dev --no-tests=error -j 1 -R '^compute_store_aot_gfx1013_sample_depth_cl_(warp|hardware)$' -V
+ctest --preset dev --no-tests=error -j 1 -R '^compute_store_aot_gfx1013_(gather4_l|gather4_variants|sample_cl)_(warp|hardware)$' --output-on-failure
+python -B tests/form_coverage_check.py
+ctest --preset dev --no-tests=error -j 1 -R '^compute_store_aot_gfx1013_(gather4_l|gather4_variants|sample_cl|sample_depth_cl)_warp$' --output-junit out/coverage-sample-depth-cl.xml
+python tools/form_coverage.py out/build/dev/out/coverage-sample-depth-cl.xml --records out/build/dev/form_coverage
+```
+
+On Windows 11 build 26300, WARP (Microsoft Basic Render Driver
+10.0.26100.10068) passed all 26 cases and caught all five mutants in 7.51 s;
+the AMD Radeon RX 9060 XT (driver 32.0.32029.2010) passed the same matrix in
+10.89 s. Both runs reported `debug_layer=unavailable` and no test skipped.
+The existing `compute_store_aot_gfx1013_gather4_l`,
+`compute_store_aot_gfx1013_gather4_variants` and
+`compute_store_aot_gfx1013_sample_cl` WARP and hardware tests also passed.
+The new record contains exactly the twenty names. A combined JUnit run of
+those three records measured gfx1013 coverage at 33 before this test and 53
+after it (+20); the same twenty rows raise the gfx1030 reference from 33 to
+53. `tests/form_coverage_check.py` passes and pins the twenty names while
+leaving the base/bias/compare CL forms to their own record and the BVH forms
+uncovered. Native console execution, a physical device with a debug layer, an
+`llvm-mc` round trip on this host, a dynamic-slope sampler path and the ISA's
+upper-bound wording for `_CL` remain outside the measured result.
 
 ### gfx1030 2D image loads
 
