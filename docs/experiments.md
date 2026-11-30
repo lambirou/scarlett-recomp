@@ -5209,6 +5209,61 @@ ctest --preset dev --no-tests=error -j 1 -R '^compute_store_aot_gfx1013_gather4_
 python3 -B tests/compute_gather4_l_check.py --binary llvm-mc-15 llvm-objcopy-15 --llvm libLLVM-15.so.1
 ```
 
+### gfx1013 implicit-LOD image gather variants
+
+The gfx1013 compute profile now lowers the twelve MIMG gather forms
+`image_gather4_b`, `_b_cl`, `_b_cl_o`, `_b_o`, `_c_b`, `_c_b_cl`,
+`_c_b_cl_o`, `_c_b_o`, `_c_cl`, `_c_cl_o`, `_cl` and `_cl_o`. They keep the
+`R32G32B32A32_FLOAT` SRV at `t0`, the intact eight-word descriptor and the
+constant four-word sampler that `pixel_aot.check_gather_sampler` accepts. RDNA
+2 section 8.2.5 orders the address as packed offset, bias, comparison
+reference, U, V and LOD clamp; a suffix adds its operand in that order. The
+lowering follows the existing sample `_cl` path: the implicit LOD is taken as
+zero, the bias is added before the clamp, the clamp is the sample path's
+minimum LOD, and point mip filtering rounds to nearest. RDNA 2 Table 44 words
+`_CL` as an upper bound while LLVM and Mesa map the operand to a minimum LOD;
+this slice follows the compiler mapping already used by `image_sample_cl` and
+does not claim a native answer to that discrepancy. Coordinates, offset,
+bias and clamp must be statically known, so the compute derivative LOD is
+zero; a lane-dependent coordinate, offset, bias or clamp is refused. Offset
+words use the signed six-bit X/Y packing and edge-clamp the final taps.
+Comparison forms require red `dmask:0x1` and a reference in `[0, 1]`; their
+helper loads the four red texels and returns four separate `0.0` or `1.0`
+values in gather order. Non-comparison forms keep the one-hot channel rule and
+may select any of the four channels. A missing `--gather-mips`, a guarded
+lane, a second gather, altered descriptor or sampler words, non-finite or
+out-of-range operands and every other suffix (`image_gather4`, `_lz`, `_c`,
+`_c_o`, `_l`, `_l_o`, `_lz_o`, the explicit-LOD forms and `_b_l`) are refused
+with their own message. The sample `_cl`/`_o` and BVH forms are outside this
+change and stay uncovered.
+
+Sixteen source-built cases cover every form at texel centres, including
+positive, negative and fractional bias rows, minimum-LOD rows, a view that
+starts at resource mip 1, red/green/blue/alpha DMASK rows, and offsets that
+clamp at the left and top edges. Four output-sensitivity mutants must fail at
+the first word their own model predicts: dropping a bias to mip zero (word 0),
+dropping a LOD clamp (word 0), swapping the offset axes (word 0) and flipping
+the comparison direction (word 2). The draw binds a 32x8 RGBA32 FLOAT view of
+three mips (or two mips from resource mip 1) and uses `DXC cs_6_0`.
+
+```powershell
+cmake --build --preset dev --target offscreen_check -j 4
+ctest --preset dev --no-tests=error -j 1 -R '^compute_store_aot_gfx1013_gather4_variants_(warp|hardware)$' -V
+python -B tests/form_coverage_check.py
+```
+
+On Windows 11 build 26300, WARP (Microsoft Basic Render Driver
+10.0.26100.10068) passed all 16 cases and caught all four mutants; the AMD
+Radeon RX 9060 XT (driver 32.0.32029.2010) passed the same matrix. Both runs
+reported `debug_layer=unavailable` and no test skipped. A combined JUnit run of
+`compute_store_aot_gfx1013_gather4_l_warp` and this test measured gfx1013
+coverage rising from the 13 forms of the gather4_l record to 25 (+12), and the
+same twelve rows raise the gfx1030 reference from 13 to 25. The new record
+contains exactly the twelve new names. Native console execution, a
+physical device with a debug layer, an `llvm-mc` round trip on this host, fractional bias/clamp values
+outside the sampled rounding cases, and the ISA's upper-bound wording for
+`_CL` remain outside the measured result.
+
 ### gfx1030 2D image loads
 
 The `gfx1030` compute store profile lowers the typed MIMG form

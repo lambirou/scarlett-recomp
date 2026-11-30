@@ -2,11 +2,12 @@
 import argparse
 import hashlib
 import json
+import math
 import re
 import struct
 from pathlib import Path
 
-from pixel_aot import INTEGER, check_gather_sampler, container_code, disassemble
+from pixel_aot import INTEGER, check_gather_sampler, container_code, disassemble, gather_offset
 from resource_inventory import parts
 
 
@@ -259,6 +260,66 @@ GATHER_HLSL = """uint4 image_gather_2d(float2 uv, uint mip, uint component) {
                  asuint(imageData.Load(int3(clamp(origin, 0, edge), mip))[component]));
 }
 """
+# The packed-offset spelling carries a signed six-bit X and Y. RDNA 2 adds the offset after the
+# normalized coordinate is converted to texel space; the edge clamp applies to the final tap.
+GATHER_OFFSET_HLSL = """uint4 image_gather_2d_offset(float2 uv, int2 offset, uint mip, uint component) {
+    uint width, height, levels;
+    imageData.GetDimensions(mip, width, height, levels);
+    int2 edge = int2(width, height) - 1;
+    precise float2 scaled = uv * float2(width, height) - 0.5f;
+    int2 origin = int2(floor(clamp(scaled, -1.0f, float2(width, height)))) + offset;
+    return uint4(asuint(imageData.Load(int3(clamp(origin + int2(0, 1), 0, edge), mip))[component]),
+                 asuint(imageData.Load(int3(clamp(origin + int2(1, 1), 0, edge), mip))[component]),
+                 asuint(imageData.Load(int3(clamp(origin + int2(1, 0), 0, edge), mip))[component]),
+                 asuint(imageData.Load(int3(clamp(origin, 0, edge), mip))[component]));
+}
+"""
+
+
+def gather_compare_hlsl(function):
+    """The comparison-gather helper for one SQ_TEX_DEPTH_COMPARE value.
+
+    Native gather4_c compares the resource's red component. The desktop model loads the four red
+    taps at the selected mip and returns 0.0 or 1.0 in gather order, matching D3D's reference-first
+    comparison direction (reference OP texel).
+    """
+    if function in (0, 7):
+        term = "0.0f" if function == 0 else "1.0f"
+        terms = ", ".join([term] * 4)
+    else:
+        op = ("<", "==", "<=", ">", "!=", ">=")[function - 1]
+        terms = ", ".join(f"(reference {op} taps.{channel} ? 1.0f : 0.0f)" for channel in "xyzw")
+    return f"""uint4 image_gather_compare_2d(float2 uv, int2 offset, uint mip, float reference) {{
+    uint width, height, levels;
+    imageData.GetDimensions(mip, width, height, levels);
+    int2 edge = int2(width, height) - 1;
+    precise float2 scaled = uv * float2(width, height) - 0.5f;
+    int2 origin = int2(floor(clamp(scaled, -1.0f, float2(width, height)))) + offset;
+    float4 taps = float4(imageData.Load(int3(clamp(origin + int2(0, 1), 0, edge), mip))[0],
+                         imageData.Load(int3(clamp(origin + int2(1, 1), 0, edge), mip))[0],
+                         imageData.Load(int3(clamp(origin + int2(1, 0), 0, edge), mip))[0],
+                         imageData.Load(int3(clamp(origin, 0, edge), mip))[0]);
+    return uint4(asuint(float4({terms})));
+}}
+"""
+
+
+# Gather suffixes outside the explicit-LOD form. RDNA 2 section 8.2.5 orders the address as
+# offset, bias, comparison reference, U, V, LOD clamp; a suffix adds its operand in that order.
+GATHER_VARIANTS = {
+    "_b": {"bias": True},
+    "_b_cl": {"bias": True, "clamp": True},
+    "_b_cl_o": {"bias": True, "clamp": True, "offset": True},
+    "_b_o": {"bias": True, "offset": True},
+    "_c_b": {"compare": True, "bias": True},
+    "_c_b_cl": {"compare": True, "bias": True, "clamp": True},
+    "_c_b_cl_o": {"compare": True, "bias": True, "clamp": True, "offset": True},
+    "_c_b_o": {"compare": True, "bias": True, "offset": True},
+    "_c_cl": {"compare": True, "clamp": True},
+    "_c_cl_o": {"compare": True, "clamp": True, "offset": True},
+    "_cl": {"clamp": True},
+    "_cl_o": {"clamp": True, "offset": True},
+}
 # Template operands are the old LDS word and the source VGPR, both HLSL uints.
 LDS_RMW = {
     "ds_add_u32": "({0} + {1})",
@@ -652,6 +713,16 @@ def group_size(psv):
 def is_word(value):
     return isinstance(value, int) or (isinstance(value, tuple)
                                       and value[0] in ("constant_word", "thread", "source", "alu"))
+
+
+def gather_variant_float(word, form, label):
+    """A statically known finite binary32 operand of an implicit-LOD gather."""
+    if not isinstance(word, int):
+        raise ValueError(f"{form} {label} must be a statically known float")
+    value = struct.unpack("<f", struct.pack("<I", word))[0]
+    if not math.isfinite(value):
+        raise ValueError(f"{form} {label} must be finite")
+    return value
 
 
 def alu_data_word(value):
@@ -1300,6 +1371,9 @@ def lower(instructions, group, *, table_reg, descriptor_offset=None, group_reg=N
     atomic runs once per wave, while each emitted outputData.Interlocked* call runs once per
     desktop thread; any other group would repeat the operation per lane and give each lane a
     different old value for one SGPR.
+    for one image_gather4_l or one bias, compare, LOD-clamp or offset gather variant (see GATHER_HLSL and
+    GATHER_VARIANTS). The implicit-LOD variants require statically known lane-uniform coordinates, so the
+    derivative LOD is zero; bias and clamp select the view mip and the clamp is the sample path's minimum LOD.
     """
     dims = checked_group(group)
     if cpu not in ("gfx1013", "gfx1030"):
@@ -1403,6 +1477,9 @@ def lower(instructions, group, *, table_reg, descriptor_offset=None, group_reg=N
                                     or not rgba32_float_image or image_output or image_descriptor is None):
         raise ValueError("Gather requires a gfx1013 RGBA32 FLOAT image SRV at t0 with 1 to 16 visible mips")
     gather_steps = []
+    gather_kind = None
+    gather_comparison = None
+    gather_expected = "image_gather4_l"
     group_regs = {axis: reg for axis, reg in enumerate((group_reg, group_reg_y, group_reg_z)) if reg is not None}
     if (any(not 0 <= reg <= 105 or reg == table_reg for reg in group_regs.values())
             or len(set(group_regs.values())) != len(group_regs)):
@@ -3329,47 +3406,157 @@ def lower(instructions, group, *, table_reg, descriptor_offset=None, group_reg=N
                     value = f"asint({value})"
                 stores.append(f"    Interlocked{MUBUF_ATOMIC_METHODS[op]}({destination}, {value});")
         elif m := re.match(r"image_gather4(\w*) ", line):
-            if m[1] != "_l":
-                raise ValueError(f"Unsupported gather form image_gather4{m[1]}: only 2D image_gather4_l is lowered")
-            m = re.fullmatch(r"image_gather4_l v\[(\d+):(\d+)\], v\[(\d+):(\d+)\], s\[(\d+):(\d+)\], "
-                             r"s\[(\d+):(\d+)\] dmask:0x([0-9a-f]+) dim:SQ_RSRC_IMG_2D", line)
-            if m is None:
-                raise ValueError("Unsupported image_gather4_l form: requires a 2D view, contiguous VGPRs "
-                                 "and no other modifier")
-            if gather_mips is None or guard_span is not None:
-                raise ValueError("image_gather4_l requires an unguarded lane and a declared gather view")
-            dst_first, dst_last, addr_first, addr_last, base, high, state_first, state_last = map(int, m.groups()[:8])
-            component = {"1": 0, "2": 1, "4": 2, "8": 3}.get(m[9])
-            if component is None:
-                raise ValueError("image_gather4_l requires a one-hot DMASK")
-            # RDNA 2 MIMG: four result VGPRs and U, V, LOD in consecutive address VGPRs.
-            if dst_last != dst_first + 3 or dst_last > 255 or addr_last != addr_first + 2 or addr_last > 255:
-                raise ValueError("Invalid image_gather4_l register range")
-            if high != base + 7 or base % 4 or pending.intersection(range(base, high + 1)):
-                raise ValueError("Unresolved image descriptor")
-            if tuple(scalar.get(base + index) for index in range(8)) != tuple(
-                    (("image", index // 4), index % 4) for index in range(8)):
-                raise ValueError("Unverified image descriptor")
-            words = [scalar.get(reg) if reg not in pending else None for reg in range(state_first, state_last + 1)]
-            if (state_last != state_first + 3 or state_first % 4 or state_last > 105
-                    or not all(isinstance(word, int) for word in words)):
-                raise ValueError("image_gather4_l requires a constant sampler")
-            check_gather_sampler(words, gather_mips, comparison=False)
-            u, v, lod = (vector.get(reg) for reg in range(addr_first, addr_last + 1))
-            if not (is_word(u) and is_word(v)):
-                raise ValueError("Unverified image coordinates")
-            # Point mip filtering of an integral LOD selects that view mip on both sides; anything else is refused.
-            level = struct.unpack("<f", struct.pack("<I", lod))[0] if isinstance(lod, int) else None
-            if level is None or not level.is_integer() or not 0 <= level < gather_mips:
-                raise ValueError("image_gather4_l requires a known integer LOD inside the view")
-            name = f"image_gather_{image_step_count}"
-            image_step_count += 1
-            staged_steps.append((None, f"    float2 {name}_uv = asfloat(uint2({hlsl_word(u)}, {hlsl_word(v)}));\n"
-                                       f"    uint4 {name} = image_gather_2d({name}_uv, {int(level)}u, {component}u);"))
-            gather_steps.append(name)
-            for index, reg in enumerate(range(dst_first, dst_last + 1)):
-                vector.pop(reg, None)
-                loading[reg] = ("alu", f"{name}.{'xyzw'[index]}")
+            suffix = m[1]
+            if suffix == "_l":
+                m = re.fullmatch(r"image_gather4_l v\[(\d+):(\d+)\], v\[(\d+):(\d+)\], s\[(\d+):(\d+)\], "
+                                 r"s\[(\d+):(\d+)\] dmask:0x([0-9a-f]+) dim:SQ_RSRC_IMG_2D", line)
+                if m is None:
+                    raise ValueError("Unsupported image_gather4_l form: requires a 2D view, contiguous VGPRs "
+                                     "and no other modifier")
+                if gather_mips is None or guard_span is not None:
+                    raise ValueError("image_gather4_l requires an unguarded lane and a declared gather view")
+                dst_first, dst_last, addr_first, addr_last, base, high, state_first, state_last = \
+                    map(int, m.groups()[:8])
+                component = {"1": 0, "2": 1, "4": 2, "8": 3}.get(m[9])
+                if component is None:
+                    raise ValueError("image_gather4_l requires a one-hot DMASK")
+                # RDNA 2 MIMG: four result VGPRs and U, V, LOD in consecutive address VGPRs.
+                if dst_last != dst_first + 3 or dst_last > 255 or addr_last != addr_first + 2 or addr_last > 255:
+                    raise ValueError("Invalid image_gather4_l register range")
+                if high != base + 7 or base % 4 or pending.intersection(range(base, high + 1)):
+                    raise ValueError("Unresolved image descriptor")
+                if tuple(scalar.get(base + index) for index in range(8)) != tuple(
+                        (("image", index // 4), index % 4) for index in range(8)):
+                    raise ValueError("Unverified image descriptor")
+                words = [scalar.get(reg) if reg not in pending else None
+                         for reg in range(state_first, state_last + 1)]
+                if (state_last != state_first + 3 or state_first % 4 or state_last > 105
+                        or not all(isinstance(word, int) for word in words)):
+                    raise ValueError("image_gather4_l requires a constant sampler")
+                check_gather_sampler(words, gather_mips, comparison=False)
+                u, v, lod = (vector.get(reg) for reg in range(addr_first, addr_last + 1))
+                if not (is_word(u) and is_word(v)):
+                    raise ValueError("Unverified image coordinates")
+                # Point mip filtering of an integral LOD selects that view mip on both sides; anything else is refused.
+                level = struct.unpack("<f", struct.pack("<I", lod))[0] if isinstance(lod, int) else None
+                if level is None or not level.is_integer() or not 0 <= level < gather_mips:
+                    raise ValueError("image_gather4_l requires a known integer LOD inside the view")
+                name = f"image_gather_{image_step_count}"
+                image_step_count += 1
+                staged_steps.append((None, f"    float2 {name}_uv = asfloat(uint2({hlsl_word(u)}, {hlsl_word(v)}));\n"
+                                           f"    uint4 {name} = image_gather_2d({name}_uv, {int(level)}u, {component}u);"))
+                gather_steps.append(name)
+                gather_expected = "image_gather4_l"
+                for index, reg in enumerate(range(dst_first, dst_last + 1)):
+                    vector.pop(reg, None)
+                    loading[reg] = ("alu", f"{name}.{'xyzw'[index]}")
+            elif suffix in GATHER_VARIANTS:
+                flags = GATHER_VARIANTS[suffix]
+                form = "image_gather4" + suffix
+                width = 2 + sum(bool(flags.get(key)) for key in ("offset", "bias", "compare", "clamp"))
+                m = re.fullmatch(rf"{form} v\[(\d+):(\d+)\], v\[(\d+):(\d+)\], s\[(\d+):(\d+)\], "
+                                 r"s\[(\d+):(\d+)\] dmask:0x([0-9a-f]+) dim:SQ_RSRC_IMG_2D", line)
+                if m is None:
+                    raise ValueError(f"Unsupported {form} form: requires a 2D view, contiguous VGPRs "
+                                     "and no other modifier")
+                if gather_mips is None or guard_span is not None:
+                    raise ValueError(f"{form} requires an unguarded lane and a declared gather view")
+                dst_first, dst_last, addr_first, addr_last, base, high, state_first, state_last = \
+                    map(int, m.groups()[:8])
+                component = {"1": 0, "2": 1, "4": 2, "8": 3}.get(m[9])
+                if component is None:
+                    raise ValueError(f"{form} requires a one-hot DMASK")
+                if flags.get("compare") and component != 0:
+                    raise ValueError(f"{form} requires red DMASK 0x1 for a comparison gather")
+                if (dst_last != dst_first + 3 or dst_last > 255
+                        or addr_last != addr_first + width - 1 or addr_last > 255):
+                    raise ValueError(f"Invalid {form} register range")
+                if high != base + 7 or base % 4 or pending.intersection(range(base, high + 1)):
+                    raise ValueError("Unresolved image descriptor")
+                if tuple(scalar.get(base + index) for index in range(8)) != tuple(
+                        (("image", index // 4), index % 4) for index in range(8)):
+                    raise ValueError("Unverified image descriptor")
+                words = [scalar.get(reg) if reg not in pending else None
+                         for reg in range(state_first, state_last + 1)]
+                if (state_last != state_first + 3 or state_first % 4 or state_last > 105
+                        or not all(isinstance(word, int) for word in words)):
+                    raise ValueError(f"{form} requires a constant sampler")
+                check_gather_sampler(words, gather_mips, comparison=bool(flags.get("compare")))
+                values = [vector.get(reg) for reg in range(addr_first, addr_last + 1)]
+                if any(value is None for value in values):
+                    raise ValueError(f"Unverified {form} operands")
+                index = 0
+                offset = (0, 0)
+                if flags.get("offset"):
+                    packed = values[index]
+                    index += 1
+                    if not isinstance(packed, int):
+                        raise ValueError(f"{form} requires a statically known packed offset")
+                    try:
+                        offset = gather_offset(packed)
+                    except ValueError as error:
+                        raise ValueError(f"{form}: {error}") from None
+                bias = None
+                if flags.get("bias"):
+                    bias = gather_variant_float(values[index], form, "LOD bias")
+                    index += 1
+                    if not -16.0 <= bias <= 15.99:
+                        raise ValueError(f"{form} LOD bias must be in the HLSL range [-16, 15.99]")
+                reference = None
+                if flags.get("compare"):
+                    reference = values[index]
+                    index += 1
+                    if not is_word(reference):
+                        raise ValueError(f"Unverified {form} comparison reference")
+                    if isinstance(reference, int):
+                        value = struct.unpack("<f", struct.pack("<I", reference))[0]
+                        if not math.isfinite(value) or not 0.0 <= value <= 1.0:
+                            raise ValueError(f"{form} comparison reference must be finite and in [0, 1]")
+                u, v = values[index], values[index + 1]
+                index += 2
+                if not (isinstance(u, int) and isinstance(v, int)):
+                    # No derivative LOD exists in a compute program. A lane-dependent coordinate would
+                    # need the native quad derivative, which this load-based model cannot express.
+                    raise ValueError(f"{form} requires statically known lane-uniform coordinates")
+                clamp = None
+                if flags.get("clamp"):
+                    clamp = gather_variant_float(values[index], form, "LOD clamp")
+                    index += 1
+                    if not 0.0 <= clamp <= gather_mips - 1:
+                        raise ValueError(f"{form} LOD clamp must be inside the view")
+                # The bias is added to the implicit LOD before the clamp; the sample _cl lowering
+                # follows the compiler's minimum-LOD mapping, and point mip filtering rounds to nearest.
+                lod = max(bias if bias is not None else 0.0, clamp if clamp is not None else 0.0)
+                level = min(gather_mips - 1, math.floor(lod + 0.5))
+                name = f"image_gather_{image_step_count}"
+                image_step_count += 1
+                coordinates = f"asfloat(uint2({hlsl_word(u)}, {hlsl_word(v)}))"
+                offset_arg = f"int2({offset[0]}, {offset[1]})"
+                if flags.get("compare"):
+                    if isinstance(reference, int):
+                        reference_arg = f"asfloat(0x{reference:08x}u)"
+                    else:
+                        reference_arg = f"asfloat({hlsl_word(reference)})"
+                    call = (f"image_gather_compare_2d({name}_uv, {offset_arg}, {level}u, "
+                            f"{reference_arg})")
+                    gather_kind = "compare"
+                elif flags.get("offset"):
+                    call = f"image_gather_2d_offset({name}_uv, {offset_arg}, {level}u, {component}u)"
+                    gather_kind = "offset"
+                else:
+                    call = f"image_gather_2d({name}_uv, {level}u, {component}u)"
+                    gather_kind = "plain"
+                gather_comparison = (words[0] >> 12) & 7 if flags.get("compare") else None
+                gather_expected = form
+                staged_steps.append((None, f"    float2 {name}_uv = {coordinates};\n"
+                                           f"    uint4 {name} = {call};"))
+                gather_steps.append(name)
+                for result_index, reg in enumerate(range(dst_first, dst_last + 1)):
+                    vector.pop(reg, None)
+                    loading[reg] = ("alu", f"{name}.{'xyzw'[result_index]}")
+            else:
+                raise ValueError(f"Unsupported gather form image_gather4{suffix}: only 2D image_gather4_l "
+                                 "and the bias, compare and clamp variants are lowered")
         elif m := re.fullmatch(r"image_(?P<kind>load|store|get_resinfo)(?P<mip>_mip)?(?P<packed>_pck(?:_sgn)?)? "
                                r"(?P<data>v\d+|v\[\d+:\d+\]), (?P<addr>v\d+|v\[\d+:\d+\]), "
                                r"s\[(?P<base>\d+):(?P<high>\d+)\] dmask:0x(?P<mask>[0-9a-f]+) "
@@ -3861,7 +4048,7 @@ def lower(instructions, group, *, table_reg, descriptor_offset=None, group_reg=N
         valid = " && ".join(f"format_valid_{index}" for index in range(format_load_index))
         staged_steps.append((None, f"    if (!({valid})) return;"))
     if gather_mips is not None and len(gather_steps) != 1:
-        raise ValueError("Expected one image_gather4_l for the declared gather view")
+        raise ValueError(f"Expected one {gather_expected} for the declared gather view")
     if gather_steps:
         # A NaN or infinite coordinate has no established native result: publish nothing for that invocation.
         finite = " && ".join(f"all(isfinite({name}_uv))" for name in gather_steps)
@@ -3921,7 +4108,12 @@ def lower(instructions, group, *, table_reg, descriptor_offset=None, group_reg=N
         if f"{name}(" in body:
             descriptor_hlsl += f"uint {name}() {{ uint n; {view}.GetDimensions(n); return n; }}\n"
     if gather_steps:
-        descriptor_hlsl += GATHER_HLSL
+        if gather_kind == "compare":
+            descriptor_hlsl += gather_compare_hlsl(gather_comparison)
+        elif gather_kind == "offset":
+            descriptor_hlsl += GATHER_OFFSET_HLSL
+        else:
+            descriptor_hlsl += GATHER_HLSL
     return (f"{cbuffer}{uav} outputData : register(u0);\n{descriptor_hlsl}"
             f"[numthreads({dims[0]},{dims[1]},{dims[2]})]\n"
             f"void main(uint3 tid : SV_DispatchThreadID{local}) {{\n{body}\n}}\n")

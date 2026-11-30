@@ -10191,6 +10191,378 @@ def mimg_load_draw(directory, compiler, renderer, backend, *, mip=False):
     return 0
 
 
+GATHER4_VARIANT_FORMS = (
+    "image_gather4_b", "image_gather4_b_cl", "image_gather4_b_cl_o", "image_gather4_b_o",
+    "image_gather4_c_b", "image_gather4_c_b_cl", "image_gather4_c_b_cl_o", "image_gather4_c_b_o",
+    "image_gather4_c_cl", "image_gather4_c_cl_o", "image_gather4_cl", "image_gather4_cl_o",
+)
+GATHER4_VARIANT_GROUP = (8, 8, 1)
+GATHER4_VARIANT_WIDTH, GATHER4_VARIANT_HEIGHT = 32, 8
+GATHER4_VARIANT_BINDING = dict(table_reg=7, descriptor_offset=0x30, group_reg=10, group_reg_y=11,
+                               stride=128, image_descriptor=0x40, image_format="R32G32B32A32_FLOAT",
+                               cpu="gfx1013", gather_mips=3)
+GATHER4_VARIANT_SAMPLER = (0x12, 0xFFF000, 0x04500000, 0)
+GATHER4_VARIANT_TAPS = ((0, 1), (1, 1), (1, 0), (0, 0))
+GATHER4_COMPARE_OPS = {1: operator.lt, 2: operator.eq, 3: operator.le,
+                       4: operator.gt, 5: operator.ne, 6: operator.ge}
+GATHER4_FLOAT_TEXTURE_FLAG = 1 << 30  # tests/compute_check.cpp texture_rgba32_float_flag
+GATHER4_VIEW_MIP1_FLAG = 1 << 31  # tests/compute_check.cpp texture_view_mip1_flag
+
+
+def gather4_float_bits(value):
+    return struct.unpack("<I", struct.pack("<f", value))[0]
+
+
+def gather4_word_float(word):
+    return struct.unpack("<f", struct.pack("<I", word))[0]
+
+
+def gather4_variant_level(bias, clamp, mips):
+    """The sample _cl model: max(bias, minimum LOD), then point-mip rounding to nearest."""
+    lod = max(bias if bias is not None else 0.0, clamp if clamp is not None else 0.0)
+    return min(mips - 1, math.floor(lod + 0.5))
+
+
+def gather4_variant_case(name, form, *, dmask=0x1, first=0, mips=3, bias=None, clamp=None,
+                         offset=None, reference=None, compare=None, tx=0, ty=0):
+    level = gather4_variant_level(bias, clamp, mips)
+    width, height = (GATHER4_VARIANT_WIDTH >> first) >> level, (GATHER4_VARIANT_HEIGHT >> first) >> level
+    assert 0 <= tx < width and 0 <= ty < height, (name, tx, ty, width, height)
+    return dict(name=name, form=form, dmask=dmask, first=first, mips=mips, bias=bias, clamp=clamp,
+                offset=offset, reference=reference, compare=compare, tx=tx, ty=ty)
+
+
+GATHER4_VARIANT_CASES = (
+    # Bias only, including a negative bias and a view that starts at resource mip 1.
+    gather4_variant_case("b_lod1_green", "image_gather4_b", dmask=0x2, bias=1.0, tx=2, ty=1),
+    gather4_variant_case("b_view_mip1_alpha", "image_gather4_b", dmask=0x8, first=1, mips=2,
+                         bias=1.0, tx=1, ty=0),
+    gather4_variant_case("b_negative_red", "image_gather4_b", dmask=0x1, bias=-1.0, tx=5, ty=3),
+    # LOD clamp and bias-before-clamp rows.
+    gather4_variant_case("b_cl_bias_rounds", "image_gather4_b_cl", dmask=0x4, bias=1.5, clamp=0.0,
+                         tx=1, ty=0),
+    gather4_variant_case("b_cl_clamp2", "image_gather4_b_cl", dmask=0x8, bias=0.0, clamp=2.0,
+                         tx=6, ty=1),
+    gather4_variant_case("b_cl_bias_above_clamp", "image_gather4_b_cl", dmask=0x1, bias=2.0, clamp=1.0,
+                         tx=3, ty=0),
+    gather4_variant_case("b_cl_o_edge", "image_gather4_b_cl_o", dmask=0x1, offset=(1, -1),
+                         bias=0.0, clamp=2.0, tx=0, ty=0),
+    gather4_variant_case("b_o_lod1", "image_gather4_b_o", dmask=0x2, offset=(1, 0), bias=1.0,
+                         tx=1, ty=2),
+    # Compare gathers with a depth reference.
+    gather4_variant_case("c_b_less", "image_gather4_c_b", bias=1.0, reference=0.5, compare=1,
+                         tx=2, ty=1),
+    gather4_variant_case("c_b_cl_greater", "image_gather4_c_b_cl", bias=1.0, reference=0.5, compare=4,
+                         clamp=2.0, tx=3, ty=1),
+    gather4_variant_case("c_b_cl_o_edge", "image_gather4_c_b_cl_o", offset=(-1, -1), bias=0.0,
+                         reference=0.5, compare=1, clamp=2.0, tx=0, ty=0),
+    gather4_variant_case("c_b_o_lod1", "image_gather4_c_b_o", offset=(1, 1), bias=1.0,
+                         reference=0.5, compare=1, tx=1, ty=0),
+    gather4_variant_case("c_cl_equal", "image_gather4_c_cl", reference=0.5, compare=2, clamp=2.0,
+                         tx=4, ty=1),
+    gather4_variant_case("c_cl_o_edge", "image_gather4_c_cl_o", offset=(1, -1), reference=0.5,
+                         compare=1, clamp=2.0, tx=7, ty=0),
+    # Clamp-only rows complete the DMASK channel cycle with the bias rows above.
+    gather4_variant_case("cl_lod2_blue", "image_gather4_cl", dmask=0x4, clamp=2.0, tx=2, ty=1),
+    gather4_variant_case("cl_o_edge", "image_gather4_cl_o", dmask=0x8, offset=(-1, 0), clamp=2.0,
+                         tx=0, ty=1),
+)
+
+
+def gather4_variant_program(case):
+    compare = case["compare"]
+    sampler = (GATHER4_VARIANT_SAMPLER[0] | ((compare or 0) << 12), *GATHER4_VARIANT_SAMPLER[1:])
+    lines = [
+        "s_mov_b32 s12, s7", "s_mov_b32 s13, 0",
+        "s_load_dwordx4 s[20:23], s[12:13], 0x30",
+        "s_load_dwordx8 s[24:31], s[12:13], 0x40",
+        f"s_mov_b32 s32, {sampler[0]:#x}", f"s_mov_b32 s33, {sampler[1]:#x}",
+        f"s_mov_b32 s34, {sampler[2]:#x}", f"s_mov_b32 s35, {sampler[3]}",
+        "v_lshl_add_u32 v8, s10, 3, v0",
+        "v_lshl_add_u32 v9, s11, 3, v1",
+    ]
+    operands = (case["bias"], case["clamp"])
+    level = (gather4_variant_level(case["bias"], case["clamp"], case["mips"])
+             if all(value is None or math.isfinite(value) for value in operands) else 0)
+    width = (GATHER4_VARIANT_WIDTH >> case["first"]) >> level
+    height = (GATHER4_VARIANT_HEIGHT >> case["first"]) >> level
+    bits = []
+    if case["offset"] is not None:
+        x, y = case["offset"]
+        bits.append((x & 63) | ((y & 63) << 8))
+    if case["bias"] is not None:
+        bits.append(gather4_float_bits(case["bias"]))
+    if case["reference"] is not None:
+        bits.append(gather4_float_bits(case["reference"]))
+    bits += [gather4_float_bits((case["tx"] + 0.5) / width),
+             gather4_float_bits((case["ty"] + 0.5) / height)]
+    if case["clamp"] is not None:
+        bits.append(gather4_float_bits(case["clamp"]))
+    for index, word in enumerate(bits):
+        lines.append(f"v_mov_b32_e32 v{20 + index}, 0x{word:08x}")
+    lines += [
+        "s_waitcnt lgkmcnt(0)",
+        f"{case['form']} v[14:17], v[20:{19 + len(bits)}], s[24:31], s[32:35] "
+        f"dmask:0x{case['dmask']:x} dim:SQ_RSRC_IMG_2D",
+        "v_mov_b32_e32 v12, v9",
+        "v_lshlrev_b32_e32 v13, 4, v8",
+        "s_waitcnt vmcnt(0)",
+        "buffer_store_dwordx4 v[14:17], v[12:13], s[20:23], 0 idxen offen",
+        "s_endpgm",
+    ]
+    return lines
+
+
+def gather4_variant_texel(mip, x, y, channel, compare):
+    if compare and channel == 0:
+        return gather4_float_bits((0.25, 0.5, 0.75)[(mip * 5 + x * 3 + y) % 3])
+    return 0x3F000000 + mip * 0x100000 + y * 0x1000 + x * 0x20 + channel * 2
+
+
+def gather4_variant_texture(compare):
+    return [gather4_variant_texel(mip, x, y, channel, compare)
+            for mip in range(3) for y in range(GATHER4_VARIANT_HEIGHT >> mip)
+            for x in range(GATHER4_VARIANT_WIDTH >> mip) for channel in range(4)]
+
+
+def gather4_variant_words(case, *, level=None, offset=None, compare=None):
+    """Independent CPU model: every invocation gathers the same lane-uniform footprint.
+
+    The overrides model a mutated shader: the UV bits are built for the case's nominal mip, then the
+    sampled mip (or offset, or comparison) changes exactly as the mutation changes it.
+    """
+    nominal = gather4_variant_level(case["bias"], case["clamp"], case["mips"])
+    first = case["first"]
+    uv_width, uv_height = (GATHER4_VARIANT_WIDTH >> first) >> nominal, (GATHER4_VARIANT_HEIGHT >> first) >> nominal
+    u, v = (case["tx"] + 0.5) / uv_width, (case["ty"] + 0.5) / uv_height
+    level = nominal if level is None else level
+    width, height = (GATHER4_VARIANT_WIDTH >> first) >> level, (GATHER4_VARIANT_HEIGHT >> first) >> level
+    offset = case["offset"] if offset is None else offset
+    offset = offset or (0, 0)
+    origin = (math.floor(u * width - 0.5) + offset[0], math.floor(v * height - 0.5) + offset[1])
+    component = (1, 2, 4, 8).index(case["dmask"])
+    compare = case["compare"] if compare is None else compare
+    words = [SENTINEL] * 320
+    for lane_y in range(8):
+        for lane_x in range(8):
+            base = lane_y * 32 + lane_x * 4
+            for tap, (dx, dy) in enumerate(GATHER4_VARIANT_TAPS):
+                x = min(max(origin[0] + dx, 0), width - 1)
+                y = min(max(origin[1] + dy, 0), height - 1)
+                if compare is None:
+                    words[base + tap] = gather4_variant_texel(first + level, x, y, component, False)
+                else:
+                    depth = gather4_word_float(gather4_variant_texel(first + level, x, y, 0, True))
+                    hit = compare == 7 or (compare != 0 and GATHER4_COMPARE_OPS[compare](case["reference"], depth))
+                    words[base + tap] = gather4_float_bits(1.0 if hit else 0.0)
+    return words
+
+
+def gather4_variant_binding(case):
+    return GATHER4_VARIANT_BINDING | {"gather_mips": case["mips"]}
+
+
+def gather4_variant_first_mismatch(expected, actual):
+    word = next(index for index, (want, got) in enumerate(zip(expected, actual)) if want != got)
+    return f"word={word} expected={expected[word]:08x} actual={actual[word]:08x}"
+
+
+def gather4_variant_controls():
+    accepted = set()
+    for case in GATHER4_VARIANT_CASES:
+        lines = gather4_variant_program(case)
+        source = aot.lower(lines, GATHER4_VARIANT_GROUP, **gather4_variant_binding(case))
+        level = gather4_variant_level(case["bias"], case["clamp"], case["mips"])
+        offset = case["offset"] or (0, 0)
+        component = (1, 2, 4, 8).index(case["dmask"])
+        if case["compare"] is not None:
+            call = (f"image_gather_compare_2d(image_gather_0_uv, int2({offset[0]}, {offset[1]}), "
+                    f"{level}u, asfloat(0x{gather4_float_bits(case['reference']):08x}u));")
+            assert call in source, (case["name"], source)
+            assert aot.gather_compare_hlsl(case["compare"]) in source, case["name"]
+            assert "image_gather_2d_offset" not in source and "uint4 image_gather_2d(" not in source
+        elif case["offset"] is not None:
+            call = (f"image_gather_2d_offset(image_gather_0_uv, int2({offset[0]}, {offset[1]}), "
+                    f"{level}u, {component}u);")
+            assert call in source, (case["name"], source)
+            assert aot.GATHER_OFFSET_HLSL in source, case["name"]
+            assert "image_gather_compare_2d" not in source and "uint4 image_gather_2d(" not in source
+        else:
+            call = f"image_gather_2d(image_gather_0_uv, {level}u, {component}u);"
+            assert call in source, (case["name"], source)
+            assert aot.GATHER_HLSL in source, case["name"]
+            assert "image_gather_2d_offset" not in source and "image_gather_compare_2d" not in source
+        accepted.add(case["form"])
+    assert accepted == set(GATHER4_VARIANT_FORMS), sorted(set(GATHER4_VARIANT_FORMS) - accepted)
+    # Every source-built case is exactly one gather with a one-hot result and one observable store.
+    for case in GATHER4_VARIANT_CASES:
+        lines = gather4_variant_program(case)
+        assert sum(line.startswith(case["form"] + " ") for line in lines) == 1
+    base = GATHER4_VARIANT_CASES[0]
+    base_lines = gather4_variant_program(base)
+    base_binding = gather4_variant_binding(base)
+    gather = next(line for line in base_lines if line.startswith(base["form"] + " "))
+
+    # Suffixes outside this slice stay refused by name, including the base form and every explicit-LOD form.
+    for suffix in ("", "_lz", "_l_o", "_lz_o", "_c", "_c_o", "_c_l", "_c_l_o", "_c_lz", "_c_lz_o",
+                   "_b_l"):
+        form = "image_gather4" + suffix
+        replacement = gather.replace(base["form"], form, 1)
+        rejects("Unsupported gather form", aot.lower,
+                [replacement if line == gather else line for line in base_lines],
+                GATHER4_VARIANT_GROUP, **base_binding)
+    for dmask in (0x0, 0x3, 0xf):
+        rejects("requires a one-hot DMASK", aot.lower, gather4_variant_program(
+            base | {"dmask": dmask}), GATHER4_VARIANT_GROUP, **base_binding)
+    for case in (c for c in GATHER4_VARIANT_CASES if c["compare"] is not None):
+        rejects("requires red DMASK 0x1 for a comparison gather", aot.lower,
+                gather4_variant_program(case | {"dmask": 0x2}), GATHER4_VARIANT_GROUP,
+                **gather4_variant_binding(case))
+        break
+    without_view = {key: value for key, value in GATHER4_VARIANT_BINDING.items() if key != "gather_mips"}
+    rejects("requires an unguarded lane and a declared gather view", aot.lower, base_lines,
+            GATHER4_VARIANT_GROUP, **without_view)
+    guarded = base_lines.index("s_waitcnt lgkmcnt(0)")
+    rejects("requires an unguarded lane and a declared gather view", aot.lower,
+            base_lines[:guarded] + ["v_cmp_gt_u32_e32 vcc_lo, 4, v8",
+                                    "s_and_saveexec_b32 s40, vcc_lo"] + base_lines[guarded:],
+            GATHER4_VARIANT_GROUP, **base_binding)
+    for old, new, message in (
+        ("s_mov_b32 s32, 0x12", "s_mov_b32 s32, 0", "Unsupported gather sampler"),
+        ("s_mov_b32 s33, 0xfff000", "s_mov_b32 s33, 0xfff001", "Unsupported gather sampler"),
+        ("s_mov_b32 s34, 0x4500000", "s_mov_b32 s34, 0x5500000", "Unsupported gather sampler"),
+        ("s_mov_b32 s35, 0", "s_mov_b32 s35, 1", "Unsupported gather sampler"),
+        ("s[32:35] dmask", "s[32:34] dmask", "requires a constant sampler"),
+        ("s_mov_b32 s35, 0", "", "requires a constant sampler"),
+        ("s[24:31], s[32:35]", "s[26:33], s[32:35]", "Unresolved image descriptor"),
+        ("s[24:31], s[32:35]", "s[28:35], s[32:35]", "Unverified image descriptor"),
+        ("s_waitcnt lgkmcnt(0)", "", "Unresolved image descriptor"),
+        ("s_waitcnt vmcnt(0)", "", "before s_waitcnt vmcnt(0)"),
+    ):
+        rejects(message, aot.lower, variant(base_lines, (old, new)), GATHER4_VARIANT_GROUP, **base_binding)
+    # Bias, clamp, offset, reference and coordinate rules the load model cannot express stay explicit.
+    for change, message in (
+        ({"bias": float("nan")}, "LOD bias must be finite"),
+        ({"bias": float("inf")}, "LOD bias must be finite"),
+        ({"bias": 16.0}, "LOD bias must be in the HLSL range"),
+        ({"bias": -17.0}, "LOD bias must be in the HLSL range"),
+    ):
+        rejects(message, aot.lower, gather4_variant_program(base | change), GATHER4_VARIANT_GROUP,
+                **base_binding)
+    dynamic_bias = variant(base_lines, (f"v_mov_b32_e32 v20, 0x{gather4_float_bits(1.0):08x}",
+                                       "v_mov_b32_e32 v20, v8"))
+    rejects("LOD bias must be a statically known float", aot.lower, dynamic_bias,
+            GATHER4_VARIANT_GROUP, **base_binding)
+    clamp_case = next(case for case in GATHER4_VARIANT_CASES if case["form"] == "image_gather4_cl")
+    for clamp, message in ((-1.0, "LOD clamp must be inside the view"),
+                           (3.0, "LOD clamp must be inside the view"),
+                           (float("nan"), "LOD clamp must be finite")):
+        rejects(message, aot.lower, gather4_variant_program(clamp_case | {"clamp": clamp}),
+                GATHER4_VARIANT_GROUP, **gather4_variant_binding(clamp_case))
+    offset_case = next(case for case in GATHER4_VARIANT_CASES if case["form"] == "image_gather4_cl_o")
+    zero_offset = [line.replace("v_mov_b32_e32 v20, 0x00000000", "v_mov_b32_e32 v20, 0x00004040")
+                   for line in gather4_variant_program(offset_case | {"offset": (0, 0)})]
+    rejects("static packed XY offset", aot.lower, zero_offset,
+            GATHER4_VARIANT_GROUP, **gather4_variant_binding(offset_case))
+    offset_line = next(line for line in gather4_variant_program(offset_case)
+                       if line.startswith("v_mov_b32_e32 v20"))
+    dynamic_offset = variant(gather4_variant_program(offset_case),
+                             (offset_line, "v_mov_b32_e32 v20, v8"))
+    rejects("statically known packed offset", aot.lower, dynamic_offset,
+            GATHER4_VARIANT_GROUP, **gather4_variant_binding(offset_case))
+    compare_case = next(case for case in GATHER4_VARIANT_CASES if case["form"] == "image_gather4_c_cl")
+    for reference, message in ((1.5, "comparison reference must be finite and in [0, 1]"),
+                               (float("nan"), "comparison reference must be finite and in [0, 1]")):
+        rejects(message, aot.lower, gather4_variant_program(compare_case | {"reference": reference}),
+                GATHER4_VARIANT_GROUP, **gather4_variant_binding(compare_case))
+    coordinate = next(line for line in base_lines if line.startswith("v_mov_b32_e32 v21"))
+    rejects("statically known lane-uniform coordinates", aot.lower,
+            variant(base_lines, (coordinate, "v_mov_b32_e32 v21, v8")),
+            GATHER4_VARIANT_GROUP, **base_binding)
+    # A second gather is refused by the declared single-gather view.
+    second = gather.replace("v[14:17]", "v[28:31]", 1)
+    rejects("Expected one image_gather4_b", aot.lower,
+            base_lines[:base_lines.index(gather) + 1] + [second]
+            + base_lines[base_lines.index(gather) + 1:],
+            GATHER4_VARIANT_GROUP, **base_binding)
+    print("gather4 variant controls passed", flush=True)
+
+
+def gather4_variant_draw(directory, compiler, renderer, backend):
+    gather4_variant_controls()
+    for case in GATHER4_VARIANT_CASES:
+        src, cso, reference = (directory / f"{case['name']}.{ext}" for ext in ("hlsl", "cso", "case"))
+        source = aot.lower(gather4_variant_program(case), GATHER4_VARIANT_GROUP,
+                           **gather4_variant_binding(case))
+        src.write_text(source, encoding="ascii")
+        subprocess.run([compiler, "-T", "cs_6_0", "-E", "main", "-Fo", cso, src], check=True)
+        expected = gather4_variant_words(case)
+        assert expected.count(SENTINEL) == 64, case["name"]
+        flags = GATHER4_FLOAT_TEXTURE_FLAG | (GATHER4_VIEW_MIP1_FLAG if case["first"] else 0)
+        payload = expected + gather4_variant_texture(case["compare"] is not None)
+        reference.write_bytes(struct.pack(f"<I{len(payload)}I", 1 | flags, *payload))
+        result = subprocess.run([renderer, backend, "--compute-texture-case", cso, reference],
+                                capture_output=True, text=True, timeout=30)
+        print(f"{case['name']}:\n{result.stdout}{result.stderr}", end="", flush=True)
+        if result.returncode == 77:
+            return 77
+        assert result.returncode == 0 and "compared_words=320 mismatches=0" in result.stdout, case["name"]
+        if "debug_layer=enabled" in result.stdout:
+            assert "debug_errors=0 debug_warnings=0" in result.stdout, case["name"]
+    # Four output-sensitivity mutations, each compared with its own CPU prediction.
+    mutations = (
+        ("bias ignored", next(c for c in GATHER4_VARIANT_CASES if c["name"] == "b_lod1_green"),
+         dict(level=0)),
+        ("LOD clamp dropped", next(c for c in GATHER4_VARIANT_CASES if c["name"] == "b_cl_clamp2"),
+         dict(level=0)),
+        ("offset axis swapped", next(c for c in GATHER4_VARIANT_CASES if c["name"] == "b_cl_o_edge"),
+         dict(offset="swap")),
+        ("compare direction flipped", next(c for c in GATHER4_VARIANT_CASES if c["name"] == "c_b_less"),
+         dict(compare=4)),
+    )
+    for name, case, change in mutations:
+        source = aot.lower(gather4_variant_program(case), GATHER4_VARIANT_GROUP,
+                           **gather4_variant_binding(case))
+        level = gather4_variant_level(case["bias"], case["clamp"], case["mips"])
+        component = (1, 2, 4, 8).index(case["dmask"])
+        if name == "bias ignored":
+            old = f"image_gather_2d(image_gather_0_uv, {level}u, {component}u)"
+            new = f"image_gather_2d(image_gather_0_uv, 0u, {component}u)"
+        elif name == "LOD clamp dropped":
+            old = f"image_gather_2d(image_gather_0_uv, {level}u, {component}u)"
+            new = f"image_gather_2d(image_gather_0_uv, 0u, {component}u)"
+        elif name == "offset axis swapped":
+            x, y = case["offset"]
+            old = f"image_gather_2d_offset(image_gather_0_uv, int2({x}, {y}), {level}u, {component}u)"
+            new = f"image_gather_2d_offset(image_gather_0_uv, int2({y}, {x}), {level}u, {component}u)"
+        else:
+            old, new = "< taps.", "> taps."
+        mutated = source.replace(old, new)
+        assert mutated != source, name
+        src, cso, reference = (directory / f"mutant_{name.replace(' ', '_')}.{ext}"
+                               for ext in ("hlsl", "cso", "case"))
+        src.write_text(mutated, encoding="ascii")
+        subprocess.run([compiler, "-T", "cs_6_0", "-E", "main", "-Fo", cso, src], check=True)
+        expected = gather4_variant_words(case)
+        if change.get("offset") == "swap":
+            change = dict(offset=(case["offset"][1], case["offset"][0]))
+        wrong = gather4_variant_words(case, **change)
+        flags = GATHER4_FLOAT_TEXTURE_FLAG | (GATHER4_VIEW_MIP1_FLAG if case["first"] else 0)
+        payload = expected + gather4_variant_texture(case["compare"] is not None)
+        reference.write_bytes(struct.pack(f"<I{len(payload)}I", 1 | flags, *payload))
+        result = subprocess.run([renderer, backend, "--compute-texture-case", cso, reference],
+                                capture_output=True, text=True, timeout=30)
+        print(f"mutant {name}:\n{result.stdout}{result.stderr}", end="", flush=True)
+        assert result.returncode == 1, name
+        mismatch = gather4_variant_first_mismatch(expected, wrong)
+        assert mismatch in result.stderr, (name, mismatch, result.stderr)
+    if record := os.environ.get("FORM_COVERAGE_RECORD"):
+        path = Path(record)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("".join(f"{form}\n" for form in GATHER4_VARIANT_FORMS), encoding="utf-8")
+    return 0
+
+
 def read_words(name, groups, bound):
     """Independent expected readback: each lane under the bound copies its source word."""
     words = [SENTINEL] * 320
@@ -11462,6 +11834,7 @@ if __name__ == "__main__":
                  "draw-mtbuf-load": mtbuf_load_draw,
                  "draw-mimg-load": mimg_load_draw,
                  "draw-mimg-mip": mimg_mip_draw,
+                 "draw-mimg-gather4": gather4_variant_draw,
                  "draw-mimg-resinfo": mimg_resinfo_draw,
                  "draw-mimg-packed": mimg_packed_draw,
                  "draw-mimg-store": mimg_store_draw,

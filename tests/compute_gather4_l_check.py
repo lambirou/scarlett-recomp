@@ -151,9 +151,9 @@ def controls():
         text = aot.lower(case_lines(lod, dmask, u_bits), GROUP, **case_binding(mips))
         component = (1, 2, 4, 8).index(dmask)
         assert f"image_gather_2d(image_gather_0_uv, {lod}u, {component}u);" in text, name
-    # Only the explicit-LOD, non-comparison, offset-free 2D form is lowered.
-    for form in ("image_gather4", "image_gather4_lz", "image_gather4_b", "image_gather4_cl", "image_gather4_c_l",
-                 "image_gather4_l_o", "image_gather4_c_lz", "image_gather4_b_cl"):
+    # The explicit-LOD form is lowered here; the bias, compare, clamp and offset variants have their own check.
+    for form in ("image_gather4", "image_gather4_lz", "image_gather4_c", "image_gather4_c_o",
+                 "image_gather4_c_l", "image_gather4_l_o", "image_gather4_c_lz", "image_gather4_lz_o"):
         rejects(f"Unsupported gather form {form}", aot.lower,
                 variant(LINES, ("image_gather4_l ", form + " ")), GROUP, **BINDING)
     for old, new in (
