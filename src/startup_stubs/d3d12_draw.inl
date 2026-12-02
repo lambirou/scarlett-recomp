@@ -3944,7 +3944,8 @@ IndirectBufferView indirect_table_buffer(Wrapper* self, const std::uint32_t* wor
                                          const PlacedInputContext* placed_context = nullptr,
                                          u64* decoded_address = nullptr, u64* decoded_bytes = nullptr,
                                          InputBufferUse use = InputBufferUse::ordinary, bool allow_gpu_view_copy = false,
-                                         const ViewRecord* decoded_token = nullptr, InputBufferLookup* lookup = nullptr)
+                                         const ViewRecord* decoded_token = nullptr, InputBufferLookup* lookup = nullptr,
+                                         bool zero_records_are_null = false)
 {
     const auto refuse = [why](const char* reason) {
         if (why) *why = reason;
@@ -3962,6 +3963,7 @@ IndirectBufferView indirect_table_buffer(Wrapper* self, const std::uint32_t* wor
     bool own_memory = false;
     bool deferred_offset = false;
     const bool address_refresh = use == InputBufferUse::mapped_compute_heap && mesh86_material_refresh_on();
+    bool zero_records = false;
     if (why) *why = nullptr;
     if (words[0] == view_token_magic) {
         ViewRecord record{};
@@ -4012,6 +4014,7 @@ IndirectBufferView indirect_table_buffer(Wrapper* self, const std::uint32_t* wor
                 return refuse("an input buffer view has no element size or overflows");
             deferred_offset = record.desc_bytes == sizeof(x2w_startup::BufferSrvByteOffset);
             bytes = u64{view.Buffer.NumElements} * element;
+            zero_records = view.Buffer.NumElements == 0;
             stride = raw ? 0 : element;
             if (const auto base = reinterpret_cast<u64>(owner->own().title_memory)) {
                 // A buffer on a custom heap outside the placement index (the memory view path places it in the title's
@@ -4031,12 +4034,18 @@ IndirectBufferView indirect_table_buffer(Wrapper* self, const std::uint32_t* wor
         address = words[0] | (u64{words[1] & 0xffff} << 32);
         stride = (words[1] >> 16) & 0x3fff;
         bytes = u64{stride ? stride : 1} * words[2];
+        zero_records = words[2] == 0;
     }
     // A compute input whose four descriptor words are all zero is an unbound (null) buffer: the hardware reads zeros from
     // it, so the dispatch gets 16 bytes of zeros instead of being refused. Any other empty range is still refused.
     if (!bytes && allow_title_snapshot && !address && words[0] != view_token_magic &&
         (use == InputBufferUse::mesh86_material || (!words[1] && !words[2] && !words[3])))
         return {nullptr, 0, 16, stride, true, 3};
+    // A view with no records is an empty buffer, not a missing one: every load is out of
+    // bounds and reads zero on the hardware. The Mesh86 input path asks for that behaviour
+    // so a title that binds an empty view for one branch of its mesh shader still draws.
+    if (!bytes && zero_records && zero_records_are_null)
+        return {nullptr, 0, 16, 0, true, 3};
     if (!bytes) return refuse("an input buffer descriptor has zero records");
     if (use == InputBufferUse::mesh86_material) {
         if (bytes > limit) return refuse("material buffer size exceeds the D3D12 raw SRV limit");

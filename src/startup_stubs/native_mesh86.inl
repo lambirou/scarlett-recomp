@@ -703,7 +703,8 @@ IndirectBufferView mesh86_material_buffer(Wrapper* self, const Pass& pass, const
     }
     return indirect_table_buffer(self, input, false, &reason, raw_limit,
                                  D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT, true, view.requires_identity_dst_sel,
-                                 nullptr, nullptr, nullptr, InputBufferUse::mesh86_material);
+                                 nullptr, nullptr, nullptr, InputBufferUse::mesh86_material,
+                                 false, nullptr, nullptr, true);
 }
 
 const char* mesh86_material_range_refusal(const IndirectBufferView& view, const x2w::ComputeViewBinding& binding,
@@ -1089,6 +1090,22 @@ const char* bind_native_mesh86(Wrapper* self, Pass& pass, ID3D12GraphicsCommandL
                     (*pass.root)[source.root_parameter].type == D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE);
                 if (!reason) reason = buffer(slot, view, false,
                     plan.export_probe_parameter != no_index && !index ? &source : nullptr);
+                if (!reason && view.source == 3) {
+                    // An empty guest view (no records) reads zeros on the hardware. Keep the
+                    // descriptor identity in the log so the table and record can be traced.
+                    using Empty = std::tuple<u64, unsigned, UINT>;
+                    static std::vector<Empty> reported;
+                    const Empty id{mesh_key, index, source.shader_register};
+                    if (reported.size() < 64 && std::find(reported.begin(), reported.end(), id) == reported.end()) {
+                        reported.push_back(id);
+                        const auto& table = pass.view_tables[source.root_parameter];
+                        log("x2w-mesh86 empty input buffer list=%p mesh86=%016llx stage=%s srv=t%u root=%u table_offset=0x%x "
+                            "table=0x%llx table_bytes=%llu descriptor=%08x,%08x,%08x,%08x -> %llu zero bytes",
+                            self, mesh_key, index ? "pixel" : "mesh", source.shader_register, source.root_parameter,
+                            source.byte_offset, table.address, table.bytes, words[0], words[1], words[2], words[3],
+                            view.bytes);
+                    }
+                }
                 static const bool trace_material = x2w_local::env_on("X2W_D3D12_TRACE_DIRECT_MESH");
                 if (!reason && !index && source.shader_register == 3 && trace_material) {
                     static const auto selected = probe_key("X2W_D3D12_MESH_VIEW_KEY");

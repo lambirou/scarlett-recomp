@@ -719,7 +719,7 @@ enum class Refusal { none, index_upload_cross, index_upload_foreign, index_uploa
                      rect_bad_index, rect_bad_count, rect_bad_w, rect_bad_shape,
                      mesh_pixel_array, mesh_pixel_hole, mesh_wrong_heap_format, mesh_empty_heap_slot, mesh_outside_heap, mesh_short_table, mesh_bad_root_address, incomplete_mesh_constants, mesh_attachment_count, mesh_pending, overflowing_count, rect_live_compute,
                      mesh_bad_input, index_snapshot_off, index_snapshot_bound, index_snapshot_unreadable,
-                     argument_snapshot_off, argument_snapshot_unreadable };
+                     argument_snapshot_off, argument_snapshot_unreadable, mesh86_input_unmapped };
 enum class DrawKind { indexed, vertices, mesh, indexed_rect, rect };
 
 ComPtr<ID3D12Resource> make_gpu_table_buffer(ID3D12Device* guest, UINT64 bytes)
@@ -1440,7 +1440,8 @@ bool run(ID3D12Device* device, ID3D12Device* guest, ID3D12RootSignature* writer_
          const Mesh86HeapDraw* heap86 = nullptr, const Mesh86IndexedRawDraw* indexed_raw = nullptr,
          Mesh57Input mesh57_input = Mesh57Input::ordinary, bool snapshot_index = false,
          bool cached_root_srv = false, const ArgumentSnapshot* argument_snapshot = nullptr,
-         const MeshCullPair* cull_pair = nullptr)
+         const MeshCullPair* cull_pair = nullptr, bool cached_root_srv_table = false,
+         bool cached_mesh_zero = false, bool cached_mesh_unmapped = false)
 {
     if (snapshot_index)
         check(SetEnvironmentVariableA("X2W_INDIRECT_INDEX_SNAPSHOT",
@@ -1729,6 +1730,7 @@ bool run(ID3D12Device* device, ID3D12Device* guest, ID3D12RootSignature* writer_
     ComPtr<ID3D12Resource> heap86_buffer;
     ComPtr<ID3D12DescriptorHeap> heap86_heap;
     if (heap86 && !bind_mesh86_heap_views(device, guest, wrapped, heap86->variant, heap86_buffer, heap86_heap)) return false;
+    ComPtr<ID3D12DescriptorHeap> input_stream_heap;
     slot<Bind>(wrapped, 25)(wrapped, graphics);
     slot<Bind>(wrapped, 34)(wrapped, refusal == Refusal::wrong_root ? translated->wrong_root.Get() : graphics_root);
     if (label && (std::strcmp(label, "mesh-derived-root") == 0 ||
@@ -1747,15 +1749,41 @@ bool run(ID3D12Device* device, ID3D12Device* guest, ID3D12RootSignature* writer_
                                            heap86_buffer, heap86_heap, indexed_raw_cpu_view,
                                            indexed_raw_texture, indexed_raw_sampler);
     void* root_srv_address = nullptr;
-    if (cached_root_srv) {
+    if (cached_root_srv || cached_root_srv_table) {
         using Allocate = void* (WINAPI*)(IUnknown*, UINT64, UINT64);
         root_srv_address = slot<Allocate>(wrapped, 148)(wrapped, 16, 16);
         if (!root_srv_address) return false;
         *static_cast<std::uint32_t*>(root_srv_address) = 0x12345678u;
+        *reinterpret_cast<std::uint32_t*>(static_cast<char*>(root_srv_address) + 4) = 0x9abcdef0u;
     }
     if (leased) {
         using RootSrv = void (WINAPI*)(IUnknown*, UINT, UINT64);
         slot<RootSrv>(wrapped, 44)(wrapped, 0, leased->address);
+    } else if (cached_root_srv_table) {
+        // A guest descriptor table holds a raw AMD V#. The empty and unmapped variants are
+        // negative controls for the Mesh86 input-buffer resolver.
+        const struct {
+            D3D12_DESCRIPTOR_HEAP_DESC desc;
+            UINT64 backing, bytes;
+        } heap_desc{{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 1, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE}, 0, 0};
+        using CreateHeap = HRESULT (WINAPI*)(IUnknown*, const void*, REFIID, void**);
+        if (FAILED(slot<CreateHeap>(guest, 14)(guest, &heap_desc, __uuidof(ID3D12DescriptorHeap),
+                                              reinterpret_cast<void**>(input_stream_heap.GetAddressOf())))) return false;
+        using Handle = UINT64 (WINAPI*)(IUnknown*, void*);
+        const auto cpu = slot<Handle>(input_stream_heap.Get(), 9)(input_stream_heap.Get(), nullptr);
+        const auto gpu = slot<Handle>(input_stream_heap.Get(), 10)(input_stream_heap.Get(), nullptr);
+        if (!cpu || !gpu) return false;
+        const UINT64 base = cached_mesh_unmapped ? 0x1000u : reinterpret_cast<UINT64>(root_srv_address);
+        auto* words = reinterpret_cast<UINT*>(cpu);
+        words[0] = static_cast<UINT>(base);
+        words[1] = (cached_mesh_zero || cached_mesh_unmapped) ? 0u : (static_cast<UINT>(base >> 32) | (4u << 16));
+        words[2] = cached_mesh_zero ? 0u : 4u;
+        words[3] = 0;
+        using Table = void (WINAPI*)(IUnknown*, UINT, UINT64);
+        using Heaps = void (WINAPI*)(IUnknown*, UINT, ID3D12DescriptorHeap* const*);
+        ID3D12DescriptorHeap* heaps[]{input_stream_heap.Get()};
+        slot<Heaps>(wrapped, 32)(wrapped, 1, heaps);
+        slot<Table>(wrapped, 36)(wrapped, 0, gpu);
     } else if (cached_root_srv) {
         using RootSrv = void (WINAPI*)(IUnknown*, UINT, UINT64);
         slot<RootSrv>(wrapped, 44)(wrapped, 0, reinterpret_cast<UINT64>(root_srv_address));
@@ -2165,7 +2193,7 @@ bool run(ID3D12Device* device, ID3D12Device* guest, ID3D12RootSignature* writer_
                 const auto pixel_bytes = cached_depth_only ? 2u : sizeof(actual);
                 std::memcpy(&actual, static_cast<char*>(memory) + y * footprint.Footprint.RowPitch + x * pixel_bytes,
                             pixel_bytes);
-                if (cached_root_srv && !x && !y) first_depth = actual;
+                if ((cached_root_srv || cached_root_srv_table) && !x && !y) first_depth = actual;
                 const bool right_half = x >= width / 2;
                 const bool covered = indexed_raw || (cached_depth_only && !cached_depth_pixel) ||
                     (indexed ? right_half == draw_right : translated || !right_half || draw_right);
@@ -2173,7 +2201,8 @@ bool run(ID3D12Device* device, ID3D12Device* guest, ID3D12RootSignature* writer_
                 const std::uint32_t background = cached_depth_only ? 0xffff : desc.Format == DXGI_FORMAT_R16G16_FLOAT ? 0 : black;
                 // A D16_UNORM draw of 0.5 encodes the intermediate 32767.5 as either of the
                 // adjacent words 0x7fff and 0x8000. Keep every other depth word exact.
-                const auto depth_word = cached_root_srv ? 0x8000u : cached_depth_pixel ? 0x4000u : 0u;
+                const auto depth_word = (cached_root_srv || cached_root_srv_table) ? (cached_mesh_zero ? 0xffffu : 0x8000u) :
+                    cached_depth_pixel ? 0x4000u : 0u;
                 auto wanted = drawn ? (cached_depth_only ? depth_word :
                     translated ? (draw_right ? green : red) : (right_half ? green : red)) : background;
                 if (fixed_mesh_pixels) {
@@ -2226,7 +2255,7 @@ bool run(ID3D12Device* device, ID3D12Device* guest, ID3D12RootSignature* writer_
         pixel_readback->Unmap(0, &untouched);
         std::printf("%s: %u/%u non-clear pixels%s\n", label, painted, width * height,
                     external_arguments ? "" : ", argument guards intact");
-        if (cached_root_srv) std::printf("mesh86 SRV depth 0x%04x\n", first_depth);
+        if (cached_root_srv || cached_root_srv_table) std::printf("mesh86 input depth 0x%04x\n", first_depth);
         if (!pixels_match) {
             if (kind == DrawKind::rect) report_rect_conversion(device, observed, indexed_argument_offset / sizeof(std::uint32_t));
             return false;
@@ -5285,7 +5314,12 @@ int main(int argc, char** argv) try
         const bool depth_only = GetEnvironmentVariableA("X2W_MESH86_FIXTURE_DEPTH", nullptr, 0) != 0;
         // The PS-less SRV fixture has no pixel stage and proves its root SRV from the mesh stage.
         const bool psless_srv = GetEnvironmentVariableA("X2W_MESH86_FIXTURE_PSLESS_SRV", nullptr, 0) != 0;
-        const bool no_pixel = depth_only || psless_srv;
+        char input_stream_mode[16]{};
+        const bool input_stream = GetEnvironmentVariableA("X2W_MESH86_FIXTURE_INPUT_STREAM", input_stream_mode,
+                                                          sizeof(input_stream_mode)) != 0;
+        const bool input_stream_zero = std::strcmp(input_stream_mode, "zero") == 0;
+        const bool input_stream_unmapped = std::strcmp(input_stream_mode, "unmapped") == 0;
+        const bool no_pixel = depth_only || psless_srv || input_stream;
         char depth_mode[16]{};
         const bool depth_pixel = GetEnvironmentVariableA("X2W_MESH86_FIXTURE_DEPTH_PIXEL", depth_mode, sizeof(depth_mode)) != 0;
         auto depth = no_pixel ? StreamDepth::writable : StreamDepth::none;
@@ -5368,10 +5402,14 @@ int main(int argc, char** argv) try
             return ok ? 0 : 1;
         }
         D3D12_ROOT_PARAMETER parameter{};
-        parameter.ParameterType = (lease_fixture || psless_srv) ? D3D12_ROOT_PARAMETER_TYPE_SRV :
-                                                                 D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-        parameter.ShaderVisibility = (lease_fixture || psless_srv) ? D3D12_SHADER_VISIBILITY_MESH : D3D12_SHADER_VISIBILITY_ALL;
-        if (!lease_fixture && !psless_srv) parameter.Constants = {0, 0, 2};
+        const D3D12_DESCRIPTOR_RANGE input_stream_range{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, 0};
+        parameter.ParameterType = input_stream ? D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE :
+            (lease_fixture || psless_srv) ? D3D12_ROOT_PARAMETER_TYPE_SRV :
+                                            D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+        parameter.ShaderVisibility = (lease_fixture || psless_srv || input_stream) ? D3D12_SHADER_VISIBILITY_MESH :
+                                                                                  D3D12_SHADER_VISIBILITY_ALL;
+        if (input_stream) parameter.DescriptorTable = {1, &input_stream_range};
+        if (!lease_fixture && !psless_srv && !input_stream) parameter.Constants = {0, 0, 2};
         const bool heap_window = !lease_fixture && GetEnvironmentVariableA("X2W_MESH86_FIXTURE_HEAP", nullptr, 0) != 0;
         const bool texture_map = heap_window && GetEnvironmentVariableA("X2W_MESH86_FIXTURE_TEXTURE_MAP", nullptr, 0) != 0;
         // Extend the root with an SRV table and a root SRV that the published stages never reference.
@@ -5580,7 +5618,17 @@ int main(int argc, char** argv) try
                 return 1;
             }
         }
-        const bool ok = psless_srv ? verify(Refusal::none, "PS-less root SRV") :
+        const auto verify_stream = [&](const char* label) {
+            return run(device.Get(), guest.Get(), writer.Get(), work.Get(), root.Get(), pso.Get(), signature.Get(),
+                       DrawKind::mesh, false, input_stream_unmapped ? Refusal::mesh86_input_unmapped : Refusal::none,
+                       label, nullptr, false, nullptr, false, false, no_pixel ? 0 : 3, no_pixel, false, nullptr, nullptr,
+                       depth_pixel, 0, nullptr, nullptr, nullptr, nullptr, Mesh57Input::ordinary, false,
+                       false, nullptr, nullptr, true, input_stream_zero, input_stream_unmapped);
+        };
+        const bool ok = input_stream ? verify_stream(input_stream_zero ? "Mesh86 empty input stream" :
+                                                     input_stream_unmapped ? "Mesh86 unmapped input stream" :
+                                                                             "Mesh86 input stream") :
+            psless_srv ? verify(Refusal::none, "PS-less root SRV") :
             !ready || invalid_depth_pixel
             ? verify(Refusal::mesh_pending, invalid_depth_pixel ? depth_mode : "unavailable cached mesh")
             : verify(Refusal::none, depth_pixel ? "cached mesh depth-only pixel stage" :
