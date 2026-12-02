@@ -11663,6 +11663,24 @@ mutant entries keep the bytes visible at adoption and must fail. The fixture
 reports refresh bytes (65,536 first, 4 per changed word) and the reused backing;
 see [the mesh86 note](experiments/mesh86-pixel-execz.md#material-placed-buffer-backing).
 
+A zero-record input buffer is an empty view, not a missing one. The prologue
+request `062d66b9e013f28e` loads a raw V# from root parameter 1, descriptor
+record 2 (SRV `t20 space1`), and that record is
+`00013920,00000000,00000000,00000000`: a nonzero base with no records. The
+captured mesh stage has an empty input signature and reads the V# on one branch,
+so the hardware returns zero for every load. The Mesh86 input path now binds a
+16-byte zero view for that state and logs the guest table, record and descriptor
+once; the ordinary compute input path still refuses zero records. The
+source-built check publishes a PS-less mesh profile with an 8-byte
+descriptor-table SRV, writes a raw V#, and expects depth 0.5 for a nonzero
+record, depth 1.0 for a zero-record view and the named
+`an input is in title memory outside any placed buffer` refusal for an
+unmapped base. Run
+`ctest --preset release --no-tests=error -R '^startup_mesh86_input_stream_(warp|hardware)$' --output-on-failure`.
+The RX 9060 XT case passes; WARP returns 77 when the dispatch removes the WARP
+device with `0x887a0005`, the same removal the existing
+`startup_mesh86_psless_warp` fixture reports.
+
 On the Release worktree at `76aeef7f` plus these changes, the combined lease,
 SRV proof, export and mapped-page selection passed eight tests. The two mesh
 cases returned 77 on the adapters listed above. `dumpbin /exports` showed
