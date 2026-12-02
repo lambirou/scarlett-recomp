@@ -2257,7 +2257,8 @@ bool run(ID3D12Device* device, ID3D12Device* guest, ID3D12RootSignature* writer_
         pixel_readback->Unmap(0, &untouched);
         std::printf("%s: %u/%u non-clear pixels%s\n", label, painted, width * height,
                     external_arguments ? "" : ", argument guards intact");
-        if (cached_root_srv || cached_root_srv_table) std::printf("mesh86 input depth 0x%04x\n", first_depth);
+        if (cached_root_srv) std::printf("mesh86 SRV depth 0x%04x\n", first_depth);
+        if (cached_root_srv_table) std::printf("mesh86 input depth 0x%04x\n", first_depth);
         if (!pixels_match) {
             if (kind == DrawKind::rect) report_rect_conversion(device, observed, indexed_argument_offset / sizeof(std::uint32_t));
             return false;
