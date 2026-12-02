@@ -84,6 +84,8 @@ def main():
             return 77
         if code:
             sys.exit(output)
+        if 'mesh86 input V# base=0x' not in output or 'stride=4 records=4' not in output:
+            sys.exit(f'the nonzero input descriptor was not written:\n{output}')
         if 'mesh86 input depth 0x8000' not in output:
             sys.exit(f'the nonzero input buffer did not write depth 0.5:\n{output}')
 

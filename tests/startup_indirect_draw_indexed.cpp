@@ -1779,6 +1779,8 @@ bool run(ID3D12Device* device, ID3D12Device* guest, ID3D12RootSignature* writer_
         words[1] = (cached_mesh_zero || cached_mesh_unmapped) ? 0u : (static_cast<UINT>(base >> 32) | (4u << 16));
         words[2] = cached_mesh_zero ? 0u : 4u;
         words[3] = 0;
+        if (!cached_mesh_zero && !cached_mesh_unmapped)
+            std::printf("mesh86 input V# base=0x%llx stride=4 records=4\n", static_cast<unsigned long long>(base));
         using Table = void (WINAPI*)(IUnknown*, UINT, UINT64);
         using Heaps = void (WINAPI*)(IUnknown*, UINT, ID3D12DescriptorHeap* const*);
         ID3D12DescriptorHeap* heaps[]{input_stream_heap.Get()};
