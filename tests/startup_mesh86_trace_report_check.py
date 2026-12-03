@@ -114,6 +114,44 @@ class Mesh86TraceReportTests(unittest.TestCase):
             self.assertNotIn("0x0000019000000000", report)
             self.assertNotIn("`shared`", report)
 
+    def test_earlier_full_cover_wins_over_later_exact_base(self) -> None:
+        exact_address = 0x0000018000000080
+        exact_descriptor = "00000080,00040180,00000020,31016fac"
+        material = MATERIAL.replace(DESCRIPTOR, exact_descriptor)
+        later_exact = PLACEMENT.replace("0x0000018000000000", "0x0000018000000080")
+        later_exact = later_exact.replace("copied at submit", "shared")
+        with tempfile.TemporaryDirectory() as temporary:
+            log = Path(temporary) / "stderr.txt"
+            log.write_text(PLACEMENT + material + later_exact + TRACE, encoding="utf-8")
+
+            report = mesh86_trace_report.format_report(
+                mesh86_trace_report.analyze(log, mesh86_key=KEY)
+            )
+
+            self.assertIn("| placement | `0x0000018000000000 +0x1000 (not aliased)` |", report)
+            self.assertIn("copied-at-submit use=gpu-read", report)
+            self.assertNotIn("`shared`", report)
+            self.assertIn("`none`", report)
+            self.assertNotIn(f"0x{exact_address:016x} +0x1000", report)
+
+    def test_partial_placement_is_diagnostic_only(self) -> None:
+        partial = PLACEMENT.replace("width=0x1000", "width=0x40")
+        with tempfile.TemporaryDirectory() as temporary:
+            log = Path(temporary) / "stderr.txt"
+            log.write_text(partial + MATERIAL + TRACE, encoding="utf-8")
+
+            report = mesh86_trace_report.format_report(
+                mesh86_trace_report.analyze(log, mesh86_key=KEY)
+            )
+
+            self.assertIn("| placement | `missing` | `missing` |", report)
+            self.assertIn("| backing | `missing` | `missing` |", report)
+            self.assertIn("placement-coverage", report)
+            self.assertIn("partial-placement-matches=1", report)
+            self.assertIn("0x0000018000000000+0x40", report)
+            self.assertNotIn("copied-at-submit use=gpu-read", report)
+            self.assertNotIn("`none`", report)
+
     def test_view_token_reports_missing_guest_range(self) -> None:
         token_material = MATERIAL.replace(
             DESCRIPTOR, "56573258,00000001,00000012,00000000"

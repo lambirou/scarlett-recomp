@@ -322,6 +322,10 @@ def _trace_anchor(trace: TraceCall | None) -> tuple[int, int, str] | None:
     return None
 
 
+def _placement_span(record: PlacementRecord) -> str:
+    return f"0x{record.address:016x}+0x{record.width:x}"
+
+
 def _trace_candidates(calls: list[TraceCall], args: argparse.Namespace,
                       descriptor: DescriptorRecord | None) -> tuple[list[TraceCall], str]:
     if args.call is not None:
@@ -364,37 +368,39 @@ def _choose_placement(descriptor: DescriptorRecord | None, trace: TraceCall | No
     if address is None:
         return None, []
     need = max(width or 1, 1)
-    containing = [item for item in placements if item.success and item.address <= address < item.address + item.width]
-    covering = [item for item in containing if address + need <= item.address + item.width]
-    candidates = covering or containing
-    if not candidates:
-        return None, []
-    exact = [item for item in candidates if item.address == address]
-    pool = exact or candidates
-    before: list[PlacementRecord] = []
+    successful = [item for item in placements if item.success]
+    notes: list[str] = []
     source_key = _source_key(source) if source else None
     if source_key:
-        same_file: list[PlacementRecord] = []
-        for item in pool:
-            item_key = _source_key(item.source)
-            if item_key and item_key[0] == source_key[0]:
-                same_file.append(item)
-                if item_key[1] < source_key[1]:
-                    before.append(item)
-        if before:
-            selected = before[-1]
-        elif same_file:
-            return None, ["placement record follows the descriptor"]
-        else:
-            return None, ["placement is in another log file; temporal order is unknown"]
+        same_file = [item for item in successful
+                     if (item_key := _source_key(item.source)) is not None and item_key[0] == source_key[0]]
+        eligible = [item for item in same_file
+                    if (item_key := _source_key(item.source)) is not None and item_key[1] < source_key[1]]
+        if not eligible:
+            if same_file:
+                notes.append("placement record follows the descriptor")
+            elif successful:
+                notes.append("placement is in another log file; temporal order is unknown")
+            return None, notes
     else:
-        selected = pool[-1]
-    notes: list[str] = []
-    if len(pool) > 1:
-        notes.append(f"placement-candidates={len(pool)}; latest before the descriptor selected")
-    if not covering:
-        notes.append("placement does not cover the full descriptor range")
-    return selected, notes
+        eligible = successful
+
+    # Exact-base preference applies only after temporal eligibility and full-range coverage.
+    containing = [item for item in eligible if item.address <= address < item.address + item.width]
+    covering = [item for item in containing if address + need <= item.address + item.width]
+    if covering:
+        exact = [item for item in covering if item.address == address]
+        pool = exact or covering
+        if len(pool) > 1:
+            notes.append(f"placement-candidates={len(pool)}; latest temporally eligible full-cover selected")
+        return pool[-1], notes
+
+    partial = [item for item in containing if item not in covering]
+    if partial:
+        shown = ", ".join(_placement_span(item) for item in partial[:4])
+        more = f" (+{len(partial) - 4} more)" if len(partial) > 4 else ""
+        notes.append(f"partial-placement-matches={len(partial)} ({shown}{more}); none covers the full range")
+    return None, notes
 
 
 def _choose_trace_input(trace: TraceCall | None) -> tuple[TraceRow | None, list[str]]:
@@ -432,6 +438,8 @@ def _correlate(descriptor: DescriptorRecord | None, trace: TraceCall | None,
     if placement is None:
         missing.append("placement")
         missing.append("backing")
+        if any(note.startswith("partial-placement-matches=") for note in placement_notes):
+            missing.append("placement-coverage")
     if placement is not None and placement.backing is None:
         missing.append("backing")
     if trace is None:

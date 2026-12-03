@@ -1591,7 +1591,10 @@ address and byte count, placement and backing class, `writer-submit` and
 when more than one root-SRV trace call exists. A raw guest V# is decoded from
 the words the material trace already prints. A view token, an absent placement,
 an absent trace, or a truncated log is named under `missing fields` rather than
-guessed from line order. The utility is read-only and complements
+guessed from line order. Same-file placements must precede the descriptor and
+cover its full range before an exact-base match is preferred. A partial overlap
+stays in the diagnostic notes and adds `placement-coverage` to `missing fields`.
+The utility is read-only and complements
 `X2W_MESH86_WRITER_TRACE`; it does not alter runtime memory semantics. Its
 synthetic positive and negative cases run with
 `ctest --preset dev --no-tests=error -R '^startup_mesh86_trace_report$'`.
