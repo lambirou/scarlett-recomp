@@ -527,10 +527,12 @@ volatile LONG64 list_slot_census[256];  // per command-list slot, reported with 
 // copy_dest_title: a forwarded CopyBufferRegion, CopyResource or CopyTextureRegion whose destination
 // has title memory. The GPU write stays on the desktop object.
 // resolve_dest_title: a forwarded ResolveSubresource with that same destination.
-// dest_title_refusals: any refused copy or resolve whose destination has title memory.
+// dest_title_refusals: any refused copy, query resolve or subresource resolve whose destination has title memory.
 // dest_title_query_refusals: the subset where ResolveQueryData rejects title memory specifically.
+// refusals: every refused operation, attributed by operation and named cause.
 volatile LONG64 gpu_to_cpu_map_readback, gpu_to_cpu_copy_dest_title, gpu_to_cpu_resolve_dest_title,
     gpu_to_cpu_dest_title_refusals, gpu_to_cpu_dest_title_query_refusals;
+volatile LONG64 gpu_to_cpu_refusals[x2w_startup::gpu_to_cpu_operation_count][x2w_startup::gpu_to_cpu_refusal_cause_count];
 static_assert(static_cast<int>(D3D12_HEAP_TYPE_DEFAULT) == x2w_startup::gpu_to_cpu_heap_default, "heap type values");
 static_assert(static_cast<int>(D3D12_HEAP_TYPE_UPLOAD) == x2w_startup::gpu_to_cpu_heap_upload, "heap type values");
 static_assert(static_cast<int>(D3D12_HEAP_TYPE_READBACK) == x2w_startup::gpu_to_cpu_heap_readback, "heap type values");
@@ -550,11 +552,16 @@ void note_gpu_to_cpu_resolve_dest(const Wrapper* destination)
 {
     if (destination && destination->own().title_memory) InterlockedIncrement64(&gpu_to_cpu_resolve_dest_title);
 }
-void note_gpu_to_cpu_dest_refusal(const Wrapper* destination)
+void note_gpu_to_cpu_refusal(const Wrapper* destination, x2w_startup::GpuToCpuOperation operation,
+                             x2w_startup::GpuToCpuRefusalCause cause)
 {
+    const int operation_index = static_cast<int>(operation);
+    const int cause_index = static_cast<int>(cause);
+    if (operation_index >= 0 && operation_index < x2w_startup::gpu_to_cpu_operation_count && cause_index >= 0 &&
+        cause_index < x2w_startup::gpu_to_cpu_refusal_cause_count)
+        InterlockedIncrement64(&gpu_to_cpu_refusals[operation_index][cause_index]);
     if (destination && destination->own().title_memory) InterlockedIncrement64(&gpu_to_cpu_dest_title_refusals);
 }
-void note_gpu_to_cpu_query_dest_refusal() { InterlockedIncrement64(&gpu_to_cpu_dest_title_query_refusals); }
 x2w_startup::GpuToCpuCounts gpu_to_cpu_counts()
 {
     x2w_startup::GpuToCpuCounts counts{};
@@ -563,6 +570,14 @@ x2w_startup::GpuToCpuCounts gpu_to_cpu_counts()
     counts.resolve_dest_title = gpu_to_cpu_resolve_dest_title;
     counts.dest_title_refusals = gpu_to_cpu_dest_title_refusals;
     counts.dest_title_query_refusals = gpu_to_cpu_dest_title_query_refusals;
+    return counts;
+}
+x2w_startup::GpuToCpuRefusalCounts gpu_to_cpu_refusal_counts()
+{
+    x2w_startup::GpuToCpuRefusalCounts counts{};
+    for (int operation = 0; operation < x2w_startup::gpu_to_cpu_operation_count; ++operation)
+        for (int cause = 0; cause < x2w_startup::gpu_to_cpu_refusal_cause_count; ++cause)
+            counts.refusals[operation][cause] = gpu_to_cpu_refusals[operation][cause];
     return counts;
 }
 struct Timed {
@@ -4991,14 +5006,16 @@ void end_open_queries(Wrapper* self, ID3D12GraphicsCommandList* list)
 void __stdcall list_resolve_query(Wrapper* self, void* heap, UINT type, UINT start, UINT count, void* destination, u64 offset)
 {
     const Wrapper* w = as_wrapper(destination);
-    const auto refuse = [&](const char* why) {
-        note_gpu_to_cpu_dest_refusal(w);
+    const auto refuse = [&](const char* why, x2w_startup::GpuToCpuRefusalCause cause) {
+        note_gpu_to_cpu_refusal(w, x2w_startup::GpuToCpuOperation::resolve_query_data, cause);
+        if (cause == x2w_startup::GpuToCpuRefusalCause::destination_has_title_memory)
+            InterlockedIncrement64(&gpu_to_cpu_dest_title_query_refusals);
         refuse_query(resolve_query, why, type, start, count);
     };
     auto* list = recording(self);
     const char* reason = nullptr;
     ID3D12QueryHeap* real = occlusion_heap(list, heap, type, start, count, &reason);
-    if (!real) return refuse(reason);
+    if (!real) return refuse(reason, x2w_startup::GpuToCpuRefusalCause::other);
     // Resolving a query that was never ended, or ended with the other occlusion type, reads uninitialized data and
     // can remove the device: every index in the range must have a matching EndQuery on this recording.
     const auto& ended = pass_of(self).ended_queries;
@@ -5006,23 +5023,23 @@ void __stdcall list_resolve_query(Wrapper* self, void* heap, UINT type, UINT sta
         if (std::none_of(ended.begin(), ended.end(), [&](const Pass::OpenQuery& q) {
                 return q.heap == real && q.index == start + i && q.type == type;
             }))
-            return refuse("an index in the range was not ended with this type on this recording");
+            return refuse("an index in the range was not ended with this type on this recording",
+                          x2w_startup::GpuToCpuRefusalCause::query_not_ended);
     if (!w || w->own().kind != resource_kind || !w->own().real)
-        return refuse("destination has no desktop resource");
+        return refuse("destination has no desktop resource", x2w_startup::GpuToCpuRefusalCause::unresolved);
     // Map of a resource with title memory returns that memory, which a desktop resolve never reaches.
     if (w->own().title_memory) {
-        note_gpu_to_cpu_query_dest_refusal();
-        return refuse("destination has title memory");
+        return refuse("destination has title memory", x2w_startup::GpuToCpuRefusalCause::destination_has_title_memory);
     }
     auto* resource = static_cast<ID3D12Resource*>(w->own().real);
     D3D12_HEAP_PROPERTIES properties{};
     const auto desc = resource->GetDesc();
     if (desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || FAILED(resource->GetHeapProperties(&properties, nullptr)) ||
         properties.Type != D3D12_HEAP_TYPE_READBACK)
-        return refuse("destination is not a readback buffer");
+        return refuse("destination is not a readback buffer", x2w_startup::GpuToCpuRefusalCause::destination_not_readback);
     const u64 bytes = u64{count} * sizeof(UINT64);
     if ((offset & 7) || offset > desc.Width || bytes > desc.Width - offset)
-        return refuse("outside the destination buffer");
+        return refuse("outside the destination buffer", x2w_startup::GpuToCpuRefusalCause::range_overflow);
     list->ResolveQueryData(real, static_cast<D3D12_QUERY_TYPE>(type), start, count, resource, offset);
 }
 // Device slot 39, CreateQueryHeap(desc, riid, ppv): forwarded, and the desc kept for the query slots.
@@ -11591,9 +11608,13 @@ HRESULT __stdcall queue_present(Wrapper* self, UINT planes, const void* plane_pa
             log("%s", line);
         }
         {
+            const auto counts = gpu_to_cpu_counts();
             char line[320];
-            x2w_startup::gpu_to_cpu_line(gpu_to_cpu_counts(), line, sizeof(line));
+            x2w_startup::gpu_to_cpu_line(counts, line, sizeof(line));
             log("%s", line);
+            char refusals[1536];
+            x2w_startup::gpu_to_cpu_refusal_line(gpu_to_cpu_refusal_counts(), refusals, sizeof(refusals));
+            log("%s", refusals);
         }
         if (descriptor_heap_shared_boundary || descriptor_heap_off_boundary)
             log("x2w-d3d12 descriptor heap lookups the handle did not settle: %lld on a boundary of several heaps, "
@@ -11976,6 +11997,15 @@ extern "C" __declspec(dllexport) BOOL x2w_d3d12_gpu_to_cpu_snapshot(x2w_startup:
 {
     if (!out || bytes != sizeof(*out)) return FALSE;
     *out = gpu_to_cpu_counts();
+    return TRUE;
+}
+
+// Operation-by-cause refusal counts since the start (startup_gpu_to_cpu_*). Logging only.
+extern "C" __declspec(dllexport) BOOL x2w_d3d12_gpu_to_cpu_refusal_snapshot(
+    x2w_startup::GpuToCpuRefusalCounts* out, SIZE_T bytes)
+{
+    if (!out || bytes != sizeof(*out)) return FALSE;
+    *out = gpu_to_cpu_refusal_counts();
     return TRUE;
 }
 

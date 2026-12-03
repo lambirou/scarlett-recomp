@@ -1,6 +1,7 @@
 // GPU-to-CPU census (#3676 item f). Logging and counters only.
 //
-//   startup_gpu_to_cpu_check <warp|hardware> <map-readback|map-other|copy-dest|resolve-refusal|misattribute>
+//   startup_gpu_to_cpu_check <warp|hardware> <map-readback|map-other|copy-dest|refusal-attribution|
+//                              resolve-refusal|misattribute|refusal-misattribute>
 //
 // The stand-in is d3d12_xs.dll through D3D12XboxCreateDevice (X2W_D3D12_PERMISSIVE=1,
 // X2W_D3D12_LIST_NOOP=1, X2W_D3D12_RENDER=1, X2W_D3D12_QUERY_SLOTS=1). Counts come from
@@ -20,8 +21,16 @@
 //   resolve-refusal   With the query slots on, both an unended ResolveQueryData and the title-memory-specific
 //                     rejection increment dest_title_refusals; only the latter increments
 //                     dest_title_query_refusals. Both leave the destination bytes unchanged.
+//   refusal-attribution
+//                     Exercise all five operations and check their operation/cause buckets. A title-backed
+//                     source is recorded as title_backed_source, while ResolveQueryData into title memory is
+//                     destination_has_title_memory. All destinations carry title memory and dest_title_refusals
+//                     still counts them, so the old total alone cannot identify the cause.
 //   misattribute      Requires the DEFAULT Map to have been counted as readback. The census does not, so
 //                     this mode fails.
+//   refusal-misattribute
+//                     Requires a title-backed source refusal to be counted against destination title memory.
+//                     The operation/cause census does not, so this mode fails.
 //
 // Exit codes: 0 pass, 1 a check failed, 2 usage, 3 setup failed, 77 no physical adapter.
 #include "startup_stubs/gpu_to_cpu_counters.h"
@@ -37,6 +46,8 @@
 
 extern "C" __declspec(dllimport) HRESULT WINAPI D3D12XboxCreateDevice(IUnknown*, const void*, REFIID, void**);
 extern "C" __declspec(dllimport) BOOL x2w_d3d12_gpu_to_cpu_snapshot(x2w_startup::GpuToCpuCounts*, SIZE_T);
+extern "C" __declspec(dllimport) BOOL x2w_d3d12_gpu_to_cpu_refusal_snapshot(
+    x2w_startup::GpuToCpuRefusalCounts*, SIZE_T);
 extern "C" __declspec(dllimport) void x2w_d3d12_list_copy_stats(unsigned*, unsigned*, unsigned*, unsigned*);
 extern "C" __declspec(dllimport) void x2w_d3d12_list_copy_texture_stats(LONG*, LONG*);
 
@@ -68,6 +79,7 @@ constexpr unsigned char upload_fill = 0x5A;
 struct Counts {
     long long map_readback = 0, copy_dest_title = 0, resolve_dest_title = 0, dest_title_refusals = 0,
               dest_title_query_refusals = 0;
+    long long refusals[x2w_startup::gpu_to_cpu_operation_count][x2w_startup::gpu_to_cpu_refusal_cause_count] = {};
 };
 struct CopyCounts {
     unsigned buffers = 0, resources = 0, resolves = 0, refused = 0;
@@ -77,9 +89,16 @@ struct CopyCounts {
 Counts census()
 {
     x2w_startup::GpuToCpuCounts raw{};
-    if (!x2w_d3d12_gpu_to_cpu_snapshot(&raw, sizeof(raw))) return {};
-    return {raw.map_readback, raw.copy_dest_title, raw.resolve_dest_title, raw.dest_title_refusals,
-            raw.dest_title_query_refusals};
+    x2w_startup::GpuToCpuRefusalCounts refusals{};
+    if (!x2w_d3d12_gpu_to_cpu_snapshot(&raw, sizeof(raw)) ||
+        !x2w_d3d12_gpu_to_cpu_refusal_snapshot(&refusals, sizeof(refusals)))
+        return {};
+    Counts counts{raw.map_readback, raw.copy_dest_title, raw.resolve_dest_title, raw.dest_title_refusals,
+                  raw.dest_title_query_refusals};
+    for (int operation = 0; operation < x2w_startup::gpu_to_cpu_operation_count; ++operation)
+        for (int cause = 0; cause < x2w_startup::gpu_to_cpu_refusal_cause_count; ++cause)
+            counts.refusals[operation][cause] = refusals.refusals[operation][cause];
+    return counts;
 }
 CopyCounts copies()
 {
@@ -91,8 +110,11 @@ CopyCounts copies()
 bool census_ok()
 {
     x2w_startup::GpuToCpuCounts raw{};
+    x2w_startup::GpuToCpuRefusalCounts refusals{};
     return x2w_d3d12_gpu_to_cpu_snapshot(&raw, sizeof(raw)) == TRUE &&
-           x2w_d3d12_gpu_to_cpu_snapshot(&raw, sizeof(raw) - 1) == FALSE;
+           x2w_d3d12_gpu_to_cpu_snapshot(&raw, sizeof(raw) - 1) == FALSE &&
+           x2w_d3d12_gpu_to_cpu_refusal_snapshot(&refusals, sizeof(refusals)) == TRUE &&
+           x2w_d3d12_gpu_to_cpu_refusal_snapshot(&refusals, sizeof(refusals) - 1) == FALSE;
 }
 
 D3D12_RESOURCE_DESC buffer_desc(UINT64 width)
@@ -152,6 +174,34 @@ bool line_is(const Counts& c, const char* expect)
     return false;
 }
 
+bool refusal_counts_match(const Counts& got, const Counts& want)
+{
+    for (int operation = 0; operation < x2w_startup::gpu_to_cpu_operation_count; ++operation)
+        for (int cause = 0; cause < x2w_startup::gpu_to_cpu_refusal_cause_count; ++cause)
+            if (got.refusals[operation][cause] != want.refusals[operation][cause]) return false;
+    return true;
+}
+
+void print_refusals(const Counts& counts)
+{
+    for (int operation = 0; operation < x2w_startup::gpu_to_cpu_operation_count; ++operation) {
+        for (int cause = 0; cause < x2w_startup::gpu_to_cpu_refusal_cause_count; ++cause) {
+            const long long value = counts.refusals[operation][cause];
+            if (!value) continue;
+            std::printf("  %s/%s %lld\n",
+                        x2w_startup::gpu_to_cpu_operation_name(static_cast<x2w_startup::GpuToCpuOperation>(operation)),
+                        x2w_startup::gpu_to_cpu_refusal_cause_name(
+                            static_cast<x2w_startup::GpuToCpuRefusalCause>(cause)),
+                        value);
+        }
+    }
+}
+
+void add_refusal(Counts& counts, x2w_startup::GpuToCpuOperation operation, x2w_startup::GpuToCpuRefusalCause cause)
+{
+    ++counts.refusals[static_cast<int>(operation)][static_cast<int>(cause)];
+}
+
 struct Recording {
     void* queue = nullptr;
     void* fence = nullptr;
@@ -200,6 +250,8 @@ int fail_counts(const char* step, const Counts& got, const Counts& want, const C
                     step, copied->buffers, copy_want->buffers, copied->resources, copy_want->resources, copied->resolves,
                     copy_want->resolves, copied->refused, copy_want->refused, copied->texture_forwarded,
                     copy_want->texture_forwarded, copied->texture_refused, copy_want->texture_refused);
+    std::puts("FAIL: operation/cause counts");
+    print_refusals(got);
     return 1;
 }
 }  // namespace
@@ -217,9 +269,13 @@ int main(int argc, char** argv)
     const bool map_readback = std::strcmp(mode, "map-readback") == 0;
     const bool map_other = std::strcmp(mode, "map-other") == 0;
     const bool copy_dest = std::strcmp(mode, "copy-dest") == 0;
+    const bool refusal_attribution = std::strcmp(mode, "refusal-attribution") == 0;
     const bool resolve_refusal = std::strcmp(mode, "resolve-refusal") == 0;
     const bool misattribute = std::strcmp(mode, "misattribute") == 0;
-    if (!map_readback && !map_other && !copy_dest && !resolve_refusal && !misattribute) return 2;
+    const bool refusal_misattribute = std::strcmp(mode, "refusal-misattribute") == 0;
+    if (!map_readback && !map_other && !copy_dest && !refusal_attribution && !resolve_refusal && !misattribute &&
+        !refusal_misattribute)
+        return 2;
 
     SetEnvironmentVariableA("X2W_D3D12_PERMISSIVE", "1");
     SetEnvironmentVariableA("X2W_D3D12_LIST_NOOP", "1");
@@ -322,6 +378,122 @@ int main(int argc, char** argv)
     if (!recording.open(device)) {
         std::puts("FAIL: recording was not opened");
         return 3;
+    }
+
+    if (refusal_attribution || refusal_misattribute) {
+        const Counts before = census();
+        const CopyCounts copy_before = copies();
+        void* upload = create76(device, D3D12_HEAP_TYPE_UPLOAD, bytes, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, nullptr);
+        hook_on = true;
+        void* titled_destination_memory = nullptr;
+        void* titled_destination =
+            create76(device, D3D12_HEAP_TYPE_DEFAULT, bytes, D3D12_RESOURCE_STATE_COMMON, nullptr, &titled_destination_memory);
+        hook_on = false;
+        if (!upload || !titled_destination || !titled_destination_memory) return 3;
+        void* upload_memory = nullptr;
+        if (!ok(map_resource(upload, &upload_memory)) || !upload_memory) return 3;
+        hook_on = true;
+        void* titled_source_memory = nullptr;
+        void* titled_source =
+            create76(device, D3D12_HEAP_TYPE_DEFAULT, bytes, D3D12_RESOURCE_STATE_COMMON, nullptr, &titled_source_memory);
+        hook_on = false;
+        if (!titled_source || !titled_source_memory) return 3;
+
+        invoke(recording.list, 15, arg(titled_destination), 0, arg(titled_source), 0, 64);
+        const Counts source_refusal = census();
+        const auto op = [](x2w_startup::GpuToCpuOperation value) { return static_cast<int>(value); };
+        const auto cause = [](x2w_startup::GpuToCpuRefusalCause value) { return static_cast<int>(value); };
+        const int source_bucket = source_refusal.refusals[op(x2w_startup::GpuToCpuOperation::copy_buffer_region)]
+                                                       [cause(x2w_startup::GpuToCpuRefusalCause::title_backed_source)] -
+                                 before.refusals[op(x2w_startup::GpuToCpuOperation::copy_buffer_region)]
+                                                 [cause(x2w_startup::GpuToCpuRefusalCause::title_backed_source)];
+        const int destination_bucket =
+            source_refusal.refusals[op(x2w_startup::GpuToCpuOperation::copy_buffer_region)]
+                                   [cause(x2w_startup::GpuToCpuRefusalCause::destination_has_title_memory)] -
+            before.refusals[op(x2w_startup::GpuToCpuOperation::copy_buffer_region)]
+                           [cause(x2w_startup::GpuToCpuRefusalCause::destination_has_title_memory)];
+        if (refusal_misattribute) {
+            if (destination_bucket != 1) {
+                std::printf("FAIL: misattribute source refusal title_backed_source=%d "
+                            "destination_has_title_memory=%d\n", source_bucket, destination_bucket);
+                return 1;
+            }
+            std::puts("BUG: source refusal was counted against destination title memory");
+            return 1;
+        }
+        if (source_bucket != 1 || destination_bucket != 0 || source_refusal.dest_title_refusals != before.dest_title_refusals + 1) {
+            std::puts("FAIL: CopyBufferRegion source refusal was not attributed to the source");
+            print_refusals(source_refusal);
+            return 1;
+        }
+
+        invoke(recording.list, 15, arg(titled_destination), 0, arg(upload), 0, 0);
+        invoke(recording.list, 17, arg(titled_destination), arg(titled_source));
+
+        const D3D12_RESOURCE_DESC tex = texture_desc(1, D3D12_RESOURCE_FLAG_NONE);
+        void* texture_source = create76(device, D3D12_HEAP_TYPE_DEFAULT, tex, D3D12_RESOURCE_STATE_COMMON, nullptr, nullptr);
+        hook_on = true;
+        void* texture_title = nullptr;
+        void* texture_destination =
+            create76(device, D3D12_HEAP_TYPE_DEFAULT, tex, D3D12_RESOURCE_STATE_COMMON, nullptr, &texture_title);
+        hook_on = false;
+        if (!texture_source || !texture_destination || !texture_title) return 3;
+        D3D12_TEXTURE_COPY_LOCATION texture_endpoint{static_cast<ID3D12Resource*>(texture_destination),
+                                                     D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+        invoke(recording.list, 16, arg(&texture_endpoint), 0, 0, 0, arg(&texture_endpoint), 0);
+
+        hook_on = true;
+        void* resolve_title = nullptr;
+        void* resolve_destination =
+            create76(device, D3D12_HEAP_TYPE_DEFAULT, tex, D3D12_RESOURCE_STATE_COMMON, nullptr, &resolve_title);
+        hook_on = false;
+        if (!resolve_destination || !resolve_title) return 3;
+        invoke(recording.list, 19, arg(resolve_destination), 0, arg(texture_source), 0, DXGI_FORMAT_R8G8B8A8_UNORM);
+
+        const D3D12_QUERY_HEAP_DESC query_desc{D3D12_QUERY_HEAP_TYPE_OCCLUSION, 1, 0};
+        void* query_heap = nullptr;
+        if (!ok(invoke(device, 39, arg(&query_desc), arg(&__uuidof(ID3D12QueryHeap)), arg(&query_heap))) || !query_heap)
+            return 3;
+        invoke(recording.list, 28, arg(query_heap), D3D12_QUERY_TYPE_OCCLUSION, 0);
+        invoke(recording.list, 29, arg(query_heap), D3D12_QUERY_TYPE_OCCLUSION, 0);
+        invoke(recording.list, 30, arg(query_heap), D3D12_QUERY_TYPE_OCCLUSION, 0, 1, arg(titled_destination), 0);
+
+        Counts want = before;
+        add_refusal(want, x2w_startup::GpuToCpuOperation::copy_buffer_region,
+                    x2w_startup::GpuToCpuRefusalCause::title_backed_source);
+        add_refusal(want, x2w_startup::GpuToCpuOperation::copy_buffer_region,
+                    x2w_startup::GpuToCpuRefusalCause::zero_size);
+        add_refusal(want, x2w_startup::GpuToCpuOperation::copy_resource,
+                    x2w_startup::GpuToCpuRefusalCause::title_backed_source);
+        add_refusal(want, x2w_startup::GpuToCpuOperation::copy_texture_region,
+                    x2w_startup::GpuToCpuRefusalCause::same_resource);
+        add_refusal(want, x2w_startup::GpuToCpuOperation::resolve_subresource,
+                    x2w_startup::GpuToCpuRefusalCause::source_not_multisampled);
+        add_refusal(want, x2w_startup::GpuToCpuOperation::resolve_query_data,
+                    x2w_startup::GpuToCpuRefusalCause::destination_has_title_memory);
+        want.dest_title_refusals += 6;
+        want.dest_title_query_refusals += 1;
+        const Counts got = census();
+        const CopyCounts copied = copies();
+        CopyCounts want_copy = copy_before;
+        want_copy.refused += 4;
+        want_copy.texture_refused += 1;
+        if (!refusal_counts_match(got, want) || got.dest_title_refusals != want.dest_title_refusals ||
+            got.dest_title_query_refusals != want.dest_title_query_refusals || got.copy_dest_title != want.copy_dest_title ||
+            got.resolve_dest_title != want.resolve_dest_title || copied.buffers != want_copy.buffers ||
+            copied.resources != want_copy.resources || copied.resolves != want_copy.resolves ||
+            copied.refused != want_copy.refused || copied.texture_forwarded != want_copy.texture_forwarded ||
+            copied.texture_refused != want_copy.texture_refused)
+            return fail_counts("operation/cause refusal attribution", got, want, &copied, &want_copy);
+        x2w_startup::GpuToCpuRefusalCounts raw{};
+        for (int operation = 0; operation < x2w_startup::gpu_to_cpu_operation_count; ++operation)
+            for (int cause = 0; cause < x2w_startup::gpu_to_cpu_refusal_cause_count; ++cause)
+                raw.refusals[operation][cause] = got.refusals[operation][cause];
+        char line[1536];
+        x2w_startup::gpu_to_cpu_refusal_line(raw, line, sizeof(line));
+        std::puts(line);
+        std::puts("PASS");
+        return 0;
     }
 
     if (copy_dest) {

@@ -116,7 +116,7 @@ def test_real_catalogs():
     expected = set(modules[:8]) | {"xgameruntime.dll"}
     check(set(catalogs) == expected,
           f"load_catalogs keys {sorted(catalogs)} != {sorted(expected)}")
-    counts = {"xmem": 64, "d3d12_xs": 94, "acphal": 10, "chad": 5,
+    counts = {"xmem": 64, "d3d12_xs": 95, "acphal": 10, "chad": 5,
               "xapu": 6, "xcrdapi": 3, "xg_xs": 2, "gameinput": 2}
     for stem, path in DEFAULT_DEFS.items():
         catalog = catalogs[stem + ".dll"]
@@ -155,7 +155,7 @@ def test_real_catalogs():
           == Counter({"trap": 9, "implemented": 1}),
           "acphal status counts differ")
     check(Counter(e.status for e in catalogs["d3d12_xs.dll"].entries.values())
-          == Counter({"implemented": 35, "unmeasured": 59}),
+          == Counter({"implemented": 35, "unmeasured": 60}),
           "d3d12_xs status counts differ")
     mesh86_upload = catalogs["d3d12_xs.dll"].lookup("x2w_budget_mesh86_upload_for_test")
     check(mesh86_upload.status == "unmeasured" and
@@ -247,6 +247,8 @@ def test_real_catalogs():
           "d3d12_xs direct export source is the included file")
     check(d3d12.lookup("x2w_d3d12_gpu_to_cpu_snapshot").status == "unmeasured",
           "d3d12_xs GPU-to-CPU census export")
+    check(d3d12.lookup("x2w_d3d12_gpu_to_cpu_refusal_snapshot").status == "unmeasured",
+          "d3d12_xs GPU-to-CPU refusal census export")
     check(d3d12.lookup("NoSuchExport").status == "absent",
           "d3d12_xs absent name")
     check(d3d12.lookup(999).status == "unmeasured",

@@ -35,6 +35,33 @@ void refuse_copy(const char* what, x2w_startup::CopyRefusal reason)
     if (first_calls(logged, 6)) log("x2w-d3d12 %s skipped: %s", what, x2w_startup::copy_refusal_name(reason));
 }
 
+x2w_startup::GpuToCpuRefusalCause gpu_to_cpu_copy_cause(x2w_startup::CopyRefusal reason)
+{
+    using x2w_startup::CopyRefusal;
+    using x2w_startup::GpuToCpuRefusalCause;
+    switch (reason) {
+    case CopyRefusal::unresolved: return GpuToCpuRefusalCause::unresolved;
+    case CopyRefusal::same_resource: return GpuToCpuRefusalCause::same_resource;
+    case CopyRefusal::not_buffer: return GpuToCpuRefusalCause::not_buffer;
+    case CopyRefusal::not_texture: return GpuToCpuRefusalCause::not_texture;
+    case CopyRefusal::dimension_mismatch: return GpuToCpuRefusalCause::dimension_mismatch;
+    case CopyRefusal::size_mismatch: return GpuToCpuRefusalCause::size_mismatch;
+    case CopyRefusal::format_mismatch: return GpuToCpuRefusalCause::format_mismatch;
+    case CopyRefusal::sample_mismatch: return GpuToCpuRefusalCause::sample_mismatch;
+    case CopyRefusal::bad_subresource: return GpuToCpuRefusalCause::bad_subresource;
+    case CopyRefusal::source_not_multisampled: return GpuToCpuRefusalCause::source_not_multisampled;
+    case CopyRefusal::destination_multisampled: return GpuToCpuRefusalCause::destination_multisampled;
+    case CopyRefusal::bad_format: return GpuToCpuRefusalCause::bad_format;
+    case CopyRefusal::zero_size: return GpuToCpuRefusalCause::zero_size;
+    case CopyRefusal::range_overflow: return GpuToCpuRefusalCause::range_overflow;
+    case CopyRefusal::heap_direction: return GpuToCpuRefusalCause::heap_direction;
+    case CopyRefusal::initial_state: return GpuToCpuRefusalCause::initial_state;
+    case CopyRefusal::title_backed_source: return GpuToCpuRefusalCause::title_backed_source;
+    case CopyRefusal::none: return GpuToCpuRefusalCause::other;
+    }
+    return GpuToCpuRefusalCause::other;
+}
+
 // Upload and readback buffers keep the one state their heap allows, so a copy may use them in one direction only:
 // an upload buffer as a source, a readback buffer as a destination. True for a heap that rests in COMMON.
 bool fixed_heap(ID3D12Resource* resource, D3D12_HEAP_TYPE& type)
@@ -287,7 +314,8 @@ void __stdcall list_copy_buffer_region(Wrapper* self, u64 destination, u64 desti
         !title_copy_snapshot(self, from, source_offset, bytes, &snapshot, &snapshot_offset))
         refusal = x2w_startup::CopyRefusal::title_backed_source;
     if (refusal != x2w_startup::CopyRefusal::none) {
-        note_gpu_to_cpu_dest_refusal(to.wrapper);
+        note_gpu_to_cpu_refusal(to.wrapper, x2w_startup::GpuToCpuOperation::copy_buffer_region,
+                                gpu_to_cpu_copy_cause(refusal));
         return refuse_copy("CopyBufferRegion", refusal);
     }
     if (!note_linear_gpu_write(self, to, destination_offset, bytes)) {
@@ -349,7 +377,8 @@ void __stdcall list_copy_resource(Wrapper* self, u64 destination, u64 source)
                                                     to.resource == from.resource);
     if (refusal == x2w_startup::CopyRefusal::none) refusal = check_roles_and_sync(self, to, from, true);
     if (refusal != x2w_startup::CopyRefusal::none) {
-        note_gpu_to_cpu_dest_refusal(to.wrapper);
+        note_gpu_to_cpu_refusal(to.wrapper, x2w_startup::GpuToCpuOperation::copy_resource,
+                                gpu_to_cpu_copy_cause(refusal));
         return refuse_copy("CopyResource", refusal);
     }
     if (to_desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER && !note_linear_gpu_write(self, to, 0, to_desc.Width)) {
@@ -391,7 +420,8 @@ void __stdcall list_resolve_subresource(Wrapper* self, u64 destination, UINT des
     auto refusal = plan.refusal;
     if (refusal == x2w_startup::CopyRefusal::none) refusal = check_roles_and_sync(self, to, from, false);
     if (refusal != x2w_startup::CopyRefusal::none) {
-        note_gpu_to_cpu_dest_refusal(to.wrapper);
+        note_gpu_to_cpu_refusal(to.wrapper, x2w_startup::GpuToCpuOperation::resolve_subresource,
+                                gpu_to_cpu_copy_cause(refusal));
         return refuse_copy("ResolveSubresource", refusal);
     }
     require_copy_state(self, from.resource, D3D12_RESOURCE_STATE_RESOLVE_SOURCE);

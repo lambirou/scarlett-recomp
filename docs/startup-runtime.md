@@ -810,6 +810,20 @@ These slots have not been seen in a title log yet. Slot 16 is described in [Comm
 `ctest -R '^startup_list_copy_validation'` runs the pure checks on any host; `startup_list_copy_{warp,hardware}` copies,
 resolves and reads back through the `x2w_d3d12_list_copy_stats` export.
 
+The five-second GPU-to-CPU census keeps `dest_title_refusals` as the count of refused copy, query-resolve or
+subresource-resolve calls whose destination has title memory. A second line,
+`x2w-d3d12 gpu-to-cpu refusals:`, lists every refused operation with only its non-zero causes. The fixed
+`GpuToCpuRefusalCounts::refusals` matrix in `gpu_to_cpu_counters.h` is indexed by `GpuToCpuOperation` and
+`GpuToCpuRefusalCause`. `x2w_d3d12_gpu_to_cpu_refusal_snapshot` exports it separately, so the existing
+`x2w_d3d12_gpu_to_cpu_snapshot` keeps its size. It records
+`title_backed_source` separately from `destination_has_title_memory`, so a refused `CopyBufferRegion` from a
+title-backed source is not reported as a destination-specific refusal even when the destination also has title
+memory. Other reasons retain their copy, texture or query names. Logging and counters only: forwarding and the
+pointer returned by `Map` are unchanged. `startup_gpu_to_cpu_refusal_attribution_{warp,hardware}` exercises all five
+operations; `startup_gpu_to_cpu_refusal_misattribute_{warp,hardware}_control` must fail when a source refusal is
+expected under the destination-title bucket. The line check covers empty and truncated output without a device.
+See [the fixture and measured scope](experiments/gpu-to-cpu-refusal-attribution.md).
+
 ## Composite provenance fixture
 
 Issue #1628 asks whether a uniform colour left in a composite's destination came from the composite or was

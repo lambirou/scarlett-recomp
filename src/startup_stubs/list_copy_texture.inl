@@ -97,6 +97,29 @@ bool fixed_heap_state(ID3D12Resource* resource, D3D12_HEAP_TYPE& type)
     return type == D3D12_HEAP_TYPE_UPLOAD || type == D3D12_HEAP_TYPE_READBACK;
 }
 
+x2w_startup::GpuToCpuRefusalCause copy_texture_cause(x2w_list_copy_texture::Verdict verdict)
+{
+    using x2w_list_copy_texture::Verdict;
+    using x2w_startup::GpuToCpuRefusalCause;
+    switch (verdict) {
+    case Verdict::buffer_to_buffer: return GpuToCpuRefusalCause::buffer_to_buffer;
+    case Verdict::bad_box: return GpuToCpuRefusalCause::bad_box;
+    case Verdict::source_overflow: return GpuToCpuRefusalCause::source_overflow;
+    case Verdict::dest_overflow: return GpuToCpuRefusalCause::dest_overflow;
+    case Verdict::bad_pitch: return GpuToCpuRefusalCause::bad_pitch;
+    case Verdict::bad_offset: return GpuToCpuRefusalCause::bad_offset;
+    case Verdict::footprint_overflow: return GpuToCpuRefusalCause::footprint_overflow;
+    case Verdict::sample_mismatch: return GpuToCpuRefusalCause::sample_mismatch;
+    case Verdict::bad_alignment: return GpuToCpuRefusalCause::bad_alignment;
+    case Verdict::bad_subresource: return GpuToCpuRefusalCause::bad_subresource;
+    case Verdict::format_mismatch: return GpuToCpuRefusalCause::format_mismatch;
+    case Verdict::partial_multisample: return GpuToCpuRefusalCause::partial_multisample;
+    case Verdict::partial_depth_stencil: return GpuToCpuRefusalCause::partial_depth_stencil;
+    case Verdict::ok: return GpuToCpuRefusalCause::other;
+    }
+    return GpuToCpuRefusalCause::other;
+}
+
 }  // namespace
 
 // List slot 16 (unshifted, like slots 12 to 25), CopyTextureRegion(dst, x, y, z, src, box).
@@ -107,8 +130,8 @@ void __stdcall list_copy_texture(Wrapper* self, const D3D12_TEXTURE_COPY_LOCATIO
     Wrapper* const dst_wrapper =
         dst && x2w_local::readable(dst, sizeof(*dst)) ? as_wrapper(dst->pResource) : nullptr;
     static LONG logged;
-    const auto refuse = [&](const char* why) {
-        note_gpu_to_cpu_dest_refusal(dst_wrapper);
+    const auto refuse = [&](x2w_startup::GpuToCpuRefusalCause cause, const char* why) {
+        note_gpu_to_cpu_refusal(dst_wrapper, x2w_startup::GpuToCpuOperation::copy_texture_region, cause);
         InterlockedIncrement(&list_copy_texture_refused);
         if (first_calls(logged, 6)) log("x2w-d3d12 CopyTextureRegion refused: %s", why);
     };
@@ -118,9 +141,12 @@ void __stdcall list_copy_texture(Wrapper* self, const D3D12_TEXTURE_COPY_LOCATIO
     bool bad_subresource = false;
     if (!copy_texture_side(dst, real_dst, side_dst, format_dst, bad_subresource) ||
         !copy_texture_side(src, real_src, side_src, format_src, bad_subresource))
-        return refuse(bad_subresource ? "bad_subresource" : "unknown_resource");
+        return refuse(bad_subresource ? x2w_startup::GpuToCpuRefusalCause::bad_subresource
+                                      : x2w_startup::GpuToCpuRefusalCause::unknown_resource,
+                      bad_subresource ? "bad_subresource" : "unknown_resource");
     // Planar (depth-stencil, video) copies name a plane footprint format; only single-plane copies are forwarded.
-    if (side_dst.planes > 1 || side_src.planes > 1) return refuse("planar_unsupported");
+    if (side_dst.planes > 1 || side_src.planes > 1)
+        return refuse(x2w_startup::GpuToCpuRefusalCause::planar_unsupported, "planar_unsupported");
     ID3D12Resource* texture = side_dst.kind == x2w_list_copy_texture::Kind::subresource ? real_dst : real_src;
     if (side_dst.kind == x2w_list_copy_texture::Kind::subresource || side_src.kind == x2w_list_copy_texture::Kind::subresource) {
         x2w_list_copy_texture::Side blocks{};
@@ -134,19 +160,22 @@ void __stdcall list_copy_texture(Wrapper* self, const D3D12_TEXTURE_COPY_LOCATIO
     x2w_list_copy_texture::Box copy_box{};
     if (box && x2w_local::readable(box, sizeof(*box))) copy_box = {box->left, box->top, box->front, box->right, box->bottom, box->back};
     const auto verdict = x2w_list_copy_texture::check(side_dst, x, y, z, side_src, box ? &copy_box : nullptr);
-    if (verdict != x2w_list_copy_texture::Verdict::ok) return refuse(x2w_list_copy_texture::name(verdict));
+    if (verdict != x2w_list_copy_texture::Verdict::ok) return refuse(copy_texture_cause(verdict), x2w_list_copy_texture::name(verdict));
     // One resource tracks one state, so two subresources of it cannot be COPY_SOURCE and COPY_DEST at once.
-    if (real_src == real_dst) return refuse("same_resource");
+    if (real_src == real_dst) return refuse(x2w_startup::GpuToCpuRefusalCause::same_resource, "same_resource");
     D3D12_HEAP_TYPE heap = D3D12_HEAP_TYPE_DEFAULT;
     const bool src_fixed = fixed_heap_state(real_src, heap);
-    if (src_fixed && heap == D3D12_HEAP_TYPE_READBACK) return refuse("bad_heap");
+    if (src_fixed && heap == D3D12_HEAP_TYPE_READBACK)
+        return refuse(x2w_startup::GpuToCpuRefusalCause::bad_heap, "bad_heap");
     const bool dst_fixed = fixed_heap_state(real_dst, heap);
-    if (dst_fixed && heap == D3D12_HEAP_TYPE_UPLOAD) return refuse("bad_heap");
+    if (dst_fixed && heap == D3D12_HEAP_TYPE_UPLOAD)
+        return refuse(x2w_startup::GpuToCpuRefusalCause::bad_heap, "bad_heap");
     Wrapper* const src_wrapper = as_wrapper(src->pResource);
     // A copied (non-aliased) buffer has no refresh path here, so its desktop bytes may be stale.
     if (side_src.kind == x2w_list_copy_texture::Kind::placed_footprint) {
         const auto* info = resource_info(src_wrapper);
-        if (info && info->placement == Placement::copied_buffer) return refuse("stale_source");
+        if (info && info->placement == Placement::copied_buffer)
+            return refuse(x2w_startup::GpuToCpuRefusalCause::stale_source, "stale_source");
     }
     // Bring a texture's desktop copy up to date with its guest backing before the copy reads or partly overwrites it,
     // and record that upload so a later sample does not replace the copied texels.
