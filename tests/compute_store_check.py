@@ -10227,7 +10227,8 @@ def gather4_variant_case(name, form, *, dmask=0x1, first=0, mips=3, bias=None, c
                          offset=None, reference=None, compare=None, tx=0, ty=0):
     level = gather4_variant_level(bias, clamp, mips)
     width, height = (GATHER4_VARIANT_WIDTH >> first) >> level, (GATHER4_VARIANT_HEIGHT >> first) >> level
-    assert 0 <= tx < width and 0 <= ty < height, (name, tx, ty, width, height)
+    if offset is None:
+        assert 0 <= tx < width and 0 <= ty < height, (name, tx, ty, width, height)
     return dict(name=name, form=form, dmask=dmask, first=first, mips=mips, bias=bias, clamp=clamp,
                 offset=offset, reference=reference, compare=compare, tx=tx, ty=ty)
 
@@ -10249,6 +10250,8 @@ GATHER4_VARIANT_CASES = (
                          bias=0.0, clamp=2.0, tx=0, ty=0),
     gather4_variant_case("b_o_lod1", "image_gather4_b_o", dmask=0x2, offset=(1, 0), bias=1.0,
                          tx=1, ty=2),
+    gather4_variant_case("b_o_return_from_left", "image_gather4_b_o", offset=(2, 0),
+                         bias=0.0, tx=-3),
     # Compare gathers with a depth reference.
     gather4_variant_case("c_b_less", "image_gather4_c_b", bias=1.0, reference=0.5, compare=1,
                          tx=2, ty=1),
@@ -10258,6 +10261,8 @@ GATHER4_VARIANT_CASES = (
                          reference=0.5, compare=1, clamp=2.0, tx=0, ty=0),
     gather4_variant_case("c_b_o_lod1", "image_gather4_c_b_o", offset=(1, 1), bias=1.0,
                          reference=0.5, compare=1, tx=1, ty=0),
+    gather4_variant_case("c_b_o_return_from_top", "image_gather4_c_b_o", offset=(0, 2),
+                         bias=0.0, reference=0.5, compare=1, ty=-3),
     gather4_variant_case("c_cl_equal", "image_gather4_c_cl", reference=0.5, compare=2, clamp=2.0,
                          tx=4, ty=1),
     gather4_variant_case("c_cl_o_edge", "image_gather4_c_cl_o", offset=(1, -1), reference=0.5,

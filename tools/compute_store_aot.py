@@ -267,7 +267,8 @@ GATHER_OFFSET_HLSL = """uint4 image_gather_2d_offset(float2 uv, int2 offset, uin
     imageData.GetDimensions(mip, width, height, levels);
     int2 edge = int2(width, height) - 1;
     precise float2 scaled = uv * float2(width, height) - 0.5f;
-    int2 origin = int2(floor(clamp(scaled, -1.0f, float2(width, height)))) + offset;
+    precise float2 shifted = floor(scaled) + float2(offset);
+    int2 origin = int2(clamp(shifted, -1.0f, float2(width, height)));
     return uint4(asuint(imageData.Load(int3(clamp(origin + int2(0, 1), 0, edge), mip))[component]),
                  asuint(imageData.Load(int3(clamp(origin + int2(1, 1), 0, edge), mip))[component]),
                  asuint(imageData.Load(int3(clamp(origin + int2(1, 0), 0, edge), mip))[component]),
@@ -294,7 +295,8 @@ def gather_compare_hlsl(function):
     imageData.GetDimensions(mip, width, height, levels);
     int2 edge = int2(width, height) - 1;
     precise float2 scaled = uv * float2(width, height) - 0.5f;
-    int2 origin = int2(floor(clamp(scaled, -1.0f, float2(width, height)))) + offset;
+    precise float2 shifted = floor(scaled) + float2(offset);
+    int2 origin = int2(clamp(shifted, -1.0f, float2(width, height)));
     float4 taps = float4(imageData.Load(int3(clamp(origin + int2(0, 1), 0, edge), mip))[0],
                          imageData.Load(int3(clamp(origin + int2(1, 1), 0, edge), mip))[0],
                          imageData.Load(int3(clamp(origin + int2(1, 0), 0, edge), mip))[0],
