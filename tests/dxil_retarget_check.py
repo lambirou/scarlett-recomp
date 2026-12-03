@@ -14,6 +14,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import dxil_retarget as rt
+from dxcontainer_part_offsets_check import minimal_pe
 from resource_inventory import dxil_program, parts
 
 SKIP = 77
@@ -293,35 +294,42 @@ def check_pure_python_controls() -> None:
 
     status = {"triple": rt.DESKTOP_TRIPLE, "container_status": "0x00000000",
               "module_status": "0x00000000"}
-    accepted = {"signed": True, "after": status, "gate": {"verdict": "ALLOW"}}
-    signed = rt.build_dxbc_container(list(out_secs.items()), digest=b"\x01" * 16)
+    accepted = {"signed": False, "signed_view": True, "after": status, "gate": {"verdict": "ALLOW"}}
+    catalogue_archive = rt.build_dxbc_container(list(out_secs.items()), digest=bytes(16))
+    catalogue_signed_view = rt.build_dxbc_container(
+        [(tag, payload) for tag, payload in out_secs.items() if tag != b"ACCC"], digest=b"\x01" * 16
+    )
     with TemporaryDirectory() as directory:
         catalogue = Path(directory) / "catalogue"
         expected = catalogue / f"{hashlib.sha256(synth_dxbc).hexdigest()}.dxil"
-        assert rt.export_compute_catalogue_entry(catalogue, synth_dxbc, signed, accepted) == expected
-        assert expected.read_bytes() == rt._without_accc(signed)
+        assert rt.export_compute_catalogue_entry(catalogue, synth_dxbc, catalogue_signed_view, accepted) == expected
+        assert expected.read_bytes() == catalogue_signed_view
         assert b"ACCC" not in parts(expected.read_bytes())
-        assert rt.export_compute_catalogue_entry(catalogue, synth_dxbc, out_dxbc, accepted) is None
+        assert rt.export_compute_catalogue_entry(catalogue, synth_dxbc, catalogue_archive, accepted) is None
         missing_root = rt.build_dxbc_container([(b"DXIL", out_secs[b"DXIL"])], digest=b"\x01" * 16)
         assert rt.export_compute_catalogue_entry(catalogue, synth_dxbc, missing_root, accepted) is None
         rejected = {**accepted, "gate": {"verdict": "REJECT"}}
-        assert rt.export_compute_catalogue_entry(catalogue, synth_dxbc, signed, rejected) is None
+        assert rt.export_compute_catalogue_entry(catalogue, synth_dxbc, catalogue_signed_view, rejected) is None
         failed = {**accepted, "after": {**status, "module_status": "0x80004005"}}
-        assert rt.export_compute_catalogue_entry(catalogue, synth_dxbc, signed, failed) is None
+        assert rt.export_compute_catalogue_entry(catalogue, synth_dxbc, catalogue_signed_view, failed) is None
         # Each remaining condition refuses on its own, with the same signed bytes otherwise accepted:
         # an entry not marked signed, a module left on another triple and a failed container check.
         for label, refused in (
-            ("unsigned entry", {**accepted, "signed": False}),
+            ("unsigned entry", {**accepted, "signed": False, "signed_view": False}),
             ("source triple", {**accepted, "after": {**status, "triple": rt.SOURCE_TRIPLE}}),
             ("container status", {**accepted, "after": {**status, "container_status": "0x80aa0009"}}),
         ):
-            assert rt.export_compute_catalogue_entry(catalogue, synth_dxbc, signed, refused) is None, label
+            assert rt.export_compute_catalogue_entry(catalogue, synth_dxbc, catalogue_signed_view, refused) is None, label
         # Only compute programs are published. The program kind is the high 16 bits of the DXIL
         # version word: (5 << 16) | 0x65 is cs_6_5, while 0x65 alone is ps_6_5 (kind 0).
         pixel_secs = {**out_secs, b"DXIL": rt.pack_dxil_program(0x65, 0x105, new_bc)}
         pixel = rt.build_dxbc_container(list(pixel_secs.items()), digest=b"\x01" * 16)
         assert rt.export_compute_catalogue_entry(catalogue, synth_dxbc, pixel, accepted) is None
         assert list(catalogue.iterdir()) == [expected]
+        accepted_archive = {**accepted, "signed": True, "signed_view": True}
+        plain_catalogue = Path(directory) / "plain-catalogue"
+        assert rt.export_compute_catalogue_entry(plain_catalogue, synth_dxbc, catalogue_signed_view,
+                                                 accepted_archive) == plain_catalogue / expected.name
 
     kept_dxbc, kept_info = rt.retarget_container(synth_dxbc, clear_root_flags=False)
     assert kept_info["cleared_root_flags"] == "0x0"
@@ -434,6 +442,75 @@ def check_pure_python_controls() -> None:
         assert pso_report["pso"]["gate"]["submitted"] is False
         assert parts(pso_out.read_bytes())[b"ACCC"] == accc_part
 
+        signed_out = tmp_dir / "signed-archive.dxbc"
+        signed_view_digest = bytes.fromhex("2233445566778899aabbccddeeff0011")
+        sign_calls = []
+
+        def fake_probe_run(command, *, input=None, **kwargs):
+            mode = command[1]
+            if mode == "--sign":
+                sign_calls.append(input)
+                signed = rt.build_dxbc_container(list(parts(input).items()), digest=signed_view_digest)
+                return subprocess.CompletedProcess(command, 0, signed, b"")
+            if mode == "--disassemble":
+                return subprocess.CompletedProcess(
+                    command, 0, b'target triple = "dxil-ms-dx"\n', b""
+                )
+            if mode == "--compute-pso":
+                return subprocess.CompletedProcess(command, 0, b'{"warp_pso":"0x00000000"}', b"")
+            return subprocess.CompletedProcess(command, 0, b'{"status":"0x00000000"}', b"")
+
+        with patch.object(rt.subprocess, "run", side_effect=fake_probe_run):
+            signed_run = _run_cli([
+                str(in_file), str(signed_out), "--sign", "--probe", str(fake_probe),
+                "--pso-probe", str(fake_device_probe), "--warp-only",
+            ])
+        assert signed_run.returncode == 0, signed_run.stderr
+        signed_report = json.loads(signed_run.stdout)
+        assert sign_calls and all(b"ACCC" not in parts(payload) for payload in sign_calls)
+        assert signed_report["signed"] is False
+        assert signed_report["digest"] is None
+        assert signed_report["signed_view"] is True
+        assert signed_report["signed_view_digest"] == signed_view_digest.hex()
+        assert signed_report["signing_scope"] == "dxil-view"
+        assert signed_report["validation"]["validation_scope"] == "dxil-view"
+        assert signed_report["validation"]["aco_parts_omitted"] == ["ACCC"]
+        assert signed_report["pso"]["aco_parts_omitted"] == ["ACCC"]
+        assert signed_report["pso"]["warp_pso"] == "0x00000000"
+        assert signed_report["saved_artifact"] == {
+            "file": str(signed_out),
+            "signed": False,
+            "container_validated": False,
+            "validation_scope": "dxil-view",
+            "desktop_ready": False,
+            "omitted_from_signed_view": ["ACCC"],
+        }
+        signed_archive_parts = parts(signed_out.read_bytes())
+        assert signed_out.read_bytes()[4:20] == bytes(16)
+        assert signed_archive_parts[b"ACCC"] == accc_part
+
+        plain_in = tmp_dir / "plain-in.dxbc"
+        plain_out = tmp_dir / "plain-signed.dxbc"
+        plain_in.write_bytes(rt.build_dxbc_container(
+            [(tag, payload) for tag, payload in out_secs.items() if tag != b"ACCC"], digest=bytes(16)
+        ))
+        with patch.object(rt.subprocess, "run", side_effect=fake_probe_run):
+            plain_run = _run_cli([
+                str(plain_in), str(plain_out), "--sign", "--probe", str(fake_probe),
+                "--pso-probe", str(fake_device_probe), "--warp-only",
+            ])
+        assert plain_run.returncode == 0, plain_run.stderr
+        plain_report = json.loads(plain_run.stdout)
+        assert plain_report["signed"] is True
+        assert plain_report["digest"] == signed_view_digest.hex()
+        assert plain_report["signing_scope"] == "container"
+        assert plain_report["saved_artifact"]["signed"] is True
+        assert plain_report["saved_artifact"]["container_validated"] is True
+        assert plain_report["saved_artifact"]["validation_scope"] == "container"
+        assert plain_report["saved_artifact"]["desktop_ready"] is True
+        assert plain_report["saved_artifact"]["omitted_from_signed_view"] == []
+        assert plain_out.read_bytes()[4:20] == signed_view_digest
+
         for bad_args in (
             [str(in_file), str(out_file), "--sign"],
             [str(in_file), str(bc_file), "--extract-module", "--sign", "--probe", str(fake_probe)],
@@ -480,17 +557,40 @@ def check_pure_python_controls() -> None:
     assert validator_parts[b"DXIL"] == out_parts[b"DXIL"]
     signed_validation = rt.build_dxbc_container(list(validator_parts.items()), digest=bytes(range(1, 17)))
     signed_sections = parts(signed_validation)
-    signed_synth = rt.build_dxbc_container([
+    signed_archive = rt.build_dxbc_container([
         (tag, out_parts[tag] if tag == b"ACCC" else signed_sections[tag]) for tag in out_parts
-    ], digest=bytes(range(1, 17)))
+    ], digest=bytes(16))
     with patch.object(rt.subprocess, "run") as mock_run:
         mock_run.return_value = subprocess.CompletedProcess(["probe", "--sign"], 0, signed_validation, b"")
-        assert rt.sign_container(Path("probe"), out_dxbc) == signed_synth
+        archive, signed_view, signing = rt.sign_container_with_scope(Path("probe"), out_dxbc)
+        assert archive == signed_archive
+        assert signed_view == signed_validation
+        assert signing == {
+            "scope": "dxil-view",
+            "archive_signed": False,
+            "signed_view": True,
+            "archive_digest": None,
+            "signed_view_digest": bytes(range(1, 17)).hex(),
+            "omitted_parts": ["ACCC"],
+        }
+        assert archive[4:20] == bytes(16)
+        assert rt.sign_container(Path("probe"), out_dxbc) == signed_archive
         assert mock_run.call_args[0][0] == ["probe", "--sign"]
         submitted = mock_run.call_args.kwargs["input"]
         assert b"ACCC" not in parts(submitted)
         assert parts(submitted)[b"DXIL"] == out_parts[b"DXIL"]
         assert parts(rt.sign_container(Path("probe"), out_dxbc))[b"ACCC"] == out_parts[b"ACCC"]
+
+        unsigned_plain = rt.build_dxbc_container(list(validator_parts.items()), digest=bytes(16))
+        plain_parts = parts(unsigned_plain)
+        signed_plain = rt.build_dxbc_container(list(plain_parts.items()), digest=bytes(range(1, 17)))
+        mock_run.return_value = subprocess.CompletedProcess(["probe", "--sign"], 0, signed_plain, b"")
+        archive, signed_view, signing = rt.sign_container_with_scope(Path("probe"), unsigned_plain)
+        assert archive == signed_view == signed_plain
+        assert signing["scope"] == "container"
+        assert signing["archive_signed"] is True
+        assert signing["archive_digest"] == bytes(range(1, 17)).hex()
+        assert signing["omitted_parts"] == []
 
         for bad_proc, expected in (
             (subprocess.CompletedProcess(["probe", "--sign"], 5, b"", b"validation error"), "validation error"),
@@ -509,12 +609,12 @@ def check_pure_python_controls() -> None:
             ["dev", "--compute-pso", "--warp-only"], 0, b'{"warp_pso":"0x00000000"}\n', b""
         )
         cleared_inventory = dict(calls={}, declarations=[], metadata_only=[])
-        warp_pso = rt.check_compute_pso(Path("dev"), signed_synth, warp_only=True,
+        warp_pso = rt.check_compute_pso(Path("dev"), signed_validation, warp_only=True,
                                         intrinsics=cleared_inventory)
         assert warp_pso["warp_pso"] == "0x00000000", warp_pso
         assert warp_pso["gate"]["verdict"] == "ALLOW", warp_pso
         assert mock_run.call_args[0][0] == ["dev", "--compute-pso", "--warp-only"]
-        rt.check_compute_pso(Path("dev"), signed_synth, warp_only=False, intrinsics=cleared_inventory)
+        rt.check_compute_pso(Path("dev"), signed_validation, warp_only=False, intrinsics=cleared_inventory)
         assert mock_run.call_args[0][0] == ["dev", "--compute-pso"]
 
         # Hardware backend probe helper: exit 5 ("no hardware adapter") maps to None (skip 77),
@@ -523,7 +623,7 @@ def check_pure_python_controls() -> None:
             ["dev", "--compute-pso"], 0, b'{"hardware_pso":"0x00000000"}\n', b""
         )
         cleared = dict(calls={}, declarations=[], metadata_only=[])
-        hardware_result = _probe_compute_pso(Path("dev"), signed_synth, backend="hardware",
+        hardware_result = _probe_compute_pso(Path("dev"), signed_validation, backend="hardware",
                                              intrinsics=cleared)
         assert hardware_result["hardware_pso"] == "0x00000000", hardware_result
         assert hardware_result["gate"]["verdict"] == "ALLOW", hardware_result
@@ -531,22 +631,96 @@ def check_pure_python_controls() -> None:
         assert mock_run.call_args[0][0] == ["dev", "--compute-pso"]
 
         mock_run.side_effect = subprocess.CalledProcessError(5, ["dev", "--compute-pso"])
-        assert _probe_compute_pso(Path("dev"), signed_synth, backend="hardware",
+        assert _probe_compute_pso(Path("dev"), signed_validation, backend="hardware",
                                   intrinsics=cleared) is None
         try:
-            _probe_compute_pso(Path("dev"), signed_synth, backend="warp", intrinsics=cleared)
+            _probe_compute_pso(Path("dev"), signed_validation, backend="warp", intrinsics=cleared)
         except subprocess.CalledProcessError:
             pass
         else:
             raise AssertionError("_probe_compute_pso swallowed exit 5 on warp backend")
         mock_run.side_effect = subprocess.CalledProcessError(6, ["dev", "--compute-pso"])
         try:
-            _probe_compute_pso(Path("dev"), signed_synth, backend="hardware", intrinsics=cleared)
+            _probe_compute_pso(Path("dev"), signed_validation, backend="hardware", intrinsics=cleared)
         except subprocess.CalledProcessError:
             pass
         else:
             raise AssertionError("_probe_compute_pso swallowed non-adapter error exit 6")
         mock_run.side_effect = None
+
+    # 5b. PE mode keeps the saved ACCC archive distinct from the signed DXIL view.
+    with TemporaryDirectory() as tmp:
+        tmp_dir = Path(tmp)
+        section_size = ((0x20 + len(synth_dxbc) + 0x1FF) // 0x200) * 0x200
+        section = bytearray(section_size)
+        section[0x20:0x20 + len(synth_dxbc)] = synth_dxbc
+        pe_path = tmp_dir / "synthetic.dll"
+        pe_path.write_bytes(minimal_pe(bytes(section)))
+        probe_path = tmp_dir / "probe.exe"
+        device_path = tmp_dir / "device.exe"
+        probe_path.write_bytes(b"")
+        device_path.write_bytes(b"")
+        output_dir = tmp_dir / "desktop"
+        catalogue_dir = tmp_dir / "catalogue"
+        pe_sign_calls = []
+        pe_view_digest = bytes.fromhex("445566778899aabbccddeeff00112233")
+
+        def fake_pe_probe(command, *, input=None, **kwargs):
+            mode = command[1]
+            if mode == "--sign":
+                pe_sign_calls.append(input)
+                signed = rt.build_dxbc_container(list(parts(input).items()), digest=pe_view_digest)
+                return subprocess.CompletedProcess(command, 0, signed, b"")
+            if mode == "--disassemble":
+                return subprocess.CompletedProcess(
+                    command, 0, b'target triple = "dxil-ms-dx"\n', b""
+                )
+            if mode == "--compute-pso":
+                return subprocess.CompletedProcess(command, 0, b'{"warp_pso":"0x00000000"}', b"")
+            return subprocess.CompletedProcess(command, 0, b'{"status":"0x00000000"}', b"")
+
+        with patch.object(rt.subprocess, "run", side_effect=fake_pe_probe):
+            pe_report = rt.validate_pe_containers(
+                pe_path, probe_path,
+                only_without_xbox_calls=False,
+                output_dir=output_dir,
+                source_triple=rt.SOURCE_TRIPLE,
+                target_triple=rt.DESKTOP_TRIPLE,
+                drop_named_metadata=rt.DEFAULT_DROP_METADATA,
+                clear_root_flags=True,
+                sign=True,
+                pso_probe=device_path,
+                warp_only=True,
+                catalogue_dir=catalogue_dir,
+            )
+        assert pe_report["processed"] == 1, pe_report
+        entry = pe_report["entries"][0]
+        assert pe_sign_calls and all(b"ACCC" not in parts(payload) for payload in pe_sign_calls)
+        assert entry["signed"] is False
+        assert entry["digest"] is None
+        assert entry["signed_view"] is True
+        assert entry["signed_view_digest"] == pe_view_digest.hex()
+        assert entry["signing_scope"] == "dxil-view"
+        assert entry["after"]["validation_scope"] == "dxil-view"
+        assert entry["after"]["aco_parts_omitted"] == ["ACCC"]
+        assert entry["pso"]["aco_parts_omitted"] == ["ACCC"]
+        assert entry["pso"]["warp_pso"] == "0x00000000"
+        saved_archive = Path(entry["saved_artifact"]["file"]).read_bytes()
+        assert saved_archive[4:20] == bytes(16)
+        assert parts(saved_archive)[b"ACCC"] == accc_part
+        assert entry["saved_artifact"]["signed"] is False
+        assert entry["saved_artifact"]["container_validated"] is False
+        assert entry["saved_artifact"]["validation_scope"] == "dxil-view"
+        assert entry["saved_artifact"]["desktop_ready"] is False
+        assert entry["saved_artifact"]["omitted_from_signed_view"] == ["ACCC"]
+        assert pe_report["signed_count"] == 0
+        assert pe_report["signed_view_count"] == 1
+        assert pe_report["saved_artifact_validated_count"] == 0
+        assert pe_report["desktop_ready_count"] == 0
+        catalogue_payload = Path(entry["catalogue_file"]).read_bytes()
+        assert catalogue_payload[4:20] == pe_view_digest
+        assert b"ACCC" not in parts(catalogue_payload)
+        assert entry["catalogue_scope"] == "dxil-view"
 
     # 6. Read-only xbox.* intrinsic inventory: declarations, actual calls and metadata-only names.
     from probe_roots import xbox_intrinsic_inventory

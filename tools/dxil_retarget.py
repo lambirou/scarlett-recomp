@@ -629,8 +629,13 @@ def retarget_container(
     return out_blob, info
 
 
-def sign_container(probe: Path, blob: bytes) -> bytes:
-    """Sign the DXIL view, then reattach a validated ACCC part unchanged."""
+def sign_container_with_scope(probe: Path, blob: bytes) -> tuple[bytes, bytes, dict]:
+    """Sign a DXIL view and return it separately from the saved archive.
+
+    An ACCC archive is rebuilt with a zero digest and its original ACCC payload.
+    The returned DXIL view carries the validator digest and omits ACCC. Without
+    ACCC, the saved archive and signed view are the same bytes.
+    """
     if len(blob) < 32 or blob[:4] != b"DXBC":
         raise ValueError("Cannot sign non-DXBC input")
     sections = parts(blob)
@@ -640,21 +645,45 @@ def sign_container(probe: Path, blob: bytes) -> bytes:
     if run.returncode != 0:
         diag = run.stderr.decode("utf-8", "replace").rstrip("\0\r\n")
         raise RuntimeError(f"DXIL signing failed (exit {run.returncode}): {diag or 'no diagnostics'}")
-    signed = run.stdout
-    if len(signed) < 32 or signed[:4] != b"DXBC":
+    signed_view = run.stdout
+    if len(signed_view) < 32 or signed_view[:4] != b"DXBC":
         raise RuntimeError("DXIL signer returned invalid DXBC output")
-    if signed[4:20] == bytes(16):
+    if signed_view[4:20] == bytes(16):
         raise RuntimeError("DXIL signer left container digest zeroed")
-    if accc is not None:
-        signed_sections = parts(signed)
-        expected = set(sections) - {b"ACCC"}
-        if set(signed_sections) != expected:
-            raise RuntimeError("DXIL signer changed the container parts")
-        signed = build_dxbc_container(
-            [(tag, accc if tag == b"ACCC" else signed_sections[tag]) for tag in sections],
-            digest=signed[4:20],
-        )
-    return signed
+    if accc is None:
+        digest = signed_view[4:20].hex()
+        scope = {
+            "scope": "container",
+            "archive_signed": True,
+            "signed_view": True,
+            "archive_digest": digest,
+            "signed_view_digest": digest,
+            "omitted_parts": [],
+        }
+        return signed_view, signed_view, scope
+
+    signed_sections = parts(signed_view)
+    expected = set(sections) - {b"ACCC"}
+    if set(signed_sections) != expected:
+        raise RuntimeError("DXIL signer changed the container parts")
+    saved = build_dxbc_container(
+        [(tag, accc if tag == b"ACCC" else signed_sections[tag]) for tag in sections],
+        digest=bytes(16),
+    )
+    scope = {
+        "scope": "dxil-view",
+        "archive_signed": False,
+        "signed_view": True,
+        "archive_digest": None,
+        "signed_view_digest": signed_view[4:20].hex(),
+        "omitted_parts": ["ACCC"],
+    }
+    return saved, signed_view, scope
+
+
+def sign_container(probe: Path, blob: bytes) -> bytes:
+    """Return the saved archive bytes from sign_container_with_scope."""
+    return sign_container_with_scope(probe, blob)[0]
 
 
 def check_compute_pso(device_probe: Path, blob: bytes, *, warp_only: bool = False,
@@ -693,7 +722,8 @@ def export_compute_catalogue_entry(directory: Path, original: bytes, desktop: by
     from xbox_intrinsic_gate import ALLOW
 
     status = entry["after"]
-    if (not entry["signed"] or entry["gate"]["verdict"] != ALLOW or
+    signed_desktop = entry["signed"] or entry.get("signed_view", False)
+    if (not signed_desktop or entry["gate"]["verdict"] != ALLOW or
         status["triple"] != DESKTOP_TRIPLE or
         (status["container_status"], status["module_status"]) != ("0x00000000", "0x00000000") or
         len(desktop) < 32 or desktop[:4] != b"DXBC" or not any(desktop[4:20])):
@@ -785,13 +815,15 @@ def validate_pe_containers(
 
             signed = False
             digest = None
+            signing = None
+            signed_view = None
             pso_result = None
             if sign and after["container"].get("status") == "0x00000000":
-                retargeted_blob = sign_container(probe, retargeted_blob)
-                signed = True
-                digest = retargeted_blob[4:20].hex()
+                retargeted_blob, signed_view, signing = sign_container_with_scope(probe, retargeted_blob)
+                signed = signing["archive_signed"]
+                digest = signing["archive_digest"]
             if pso_probe is not None and after["container"].get("status") == "0x00000000":
-                pso_blob = _without_accc(retargeted_blob)
+                pso_blob = signed_view if signed_view is not None else _without_accc(retargeted_blob)
                 pso_result = check_compute_pso(pso_probe, pso_blob, warp_only=warp_only,
                                                intrinsics=after["ir"]["xbox_intrinsics"])
                 if pso_blob != retargeted_blob:
@@ -802,6 +834,14 @@ def validate_pe_containers(
                 out_file = output_dir / f"{pe_path.stem}_{rva}.dxbc"
                 out_file.write_bytes(retargeted_blob)
                 saved_path = str(out_file)
+
+            validation_scope = "dxil-view" if b"ACCC" in retargeted_secs else "container"
+            container_validated = (
+                after["container"].get("status") == "0x00000000" and
+                after["module"].get("status", after["module"].get("call_hr")) == "0x00000000"
+            )
+            saved_container_validated = bool(saved_path) and container_validated and validation_scope == "container"
+            desktop_ready = bool(signed and saved_container_validated)
 
             entry = {
                 "rva": rva,
@@ -814,6 +854,9 @@ def validate_pe_containers(
                 "retarget": info,
                 "signed": signed,
                 "digest": digest,
+                "signed_view": bool(signing and signing["signed_view"]),
+                "signed_view_digest": signing["signed_view_digest"] if signing else None,
+                "signing_scope": signing["scope"] if signing else "none",
                 "before": {
                     "triple": before["ir"]["target_triple"],
                     "container_status": before["container"].get("status"),
@@ -829,14 +872,29 @@ def validate_pe_containers(
                     "container_diagnostics": after["container"]["diagnostics"],
                     "module_diagnostics": after["module"]["diagnostics"],
                     "aco_parts_omitted": ["ACCC"] if b"ACCC" in retargeted_secs else [],
+                    "validation_scope": validation_scope,
                 },
                 "output_file": saved_path,
+                "saved_artifact": {
+                    "file": saved_path,
+                    "signed": signed,
+                    "container_validated": saved_container_validated,
+                    "validation_scope": validation_scope,
+                    "desktop_ready": desktop_ready,
+                    "omitted_from_signed_view": signing["omitted_parts"] if signing else [],
+                },
             }
             if pso_result is not None:
                 entry["pso"] = pso_result
             if catalogue_dir is not None:
-                exported = export_compute_catalogue_entry(catalogue_dir, blob, retargeted_blob, entry)
+                desktop_view = signed_view if signed_view is not None else retargeted_blob
+                exported = export_compute_catalogue_entry(catalogue_dir, blob, desktop_view, entry)
                 entry["catalogue_file"] = str(exported) if exported is not None else None
+                entry["catalogue_scope"] = None
+                if exported is not None:
+                    entry["catalogue_scope"] = (
+                        "dxil-view" if entry["signing_scope"] == "dxil-view" else "container"
+                    )
             results.append(entry)
 
     report = {
@@ -849,6 +907,9 @@ def validate_pe_containers(
         "container_passed": sum(r["after"]["container_status"] == "0x00000000" for r in results),
         "module_passed": sum(r["after"]["module_status"] == "0x00000000" for r in results),
         "signed_count": sum(r["signed"] for r in results),
+        "signed_view_count": sum(r["signed_view"] for r in results),
+        "saved_artifact_validated_count": sum(r["saved_artifact"]["container_validated"] for r in results),
+        "desktop_ready_count": sum(r["saved_artifact"]["desktop_ready"] for r in results),
         "gate_rejected": sum(r["gate"]["verdict"] == "REJECT" for r in results),
         "entries": results,
     }
@@ -921,6 +982,8 @@ def _run_cli(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         parser.error("Provide input and output paths, or use --pe")
 
     raw = args.input.read_bytes()
+    signing = None
+    signed_view = None
     if raw[:4] == b"DXBC":
         if args.extract_module:
             secs = parts(raw)
@@ -943,11 +1006,20 @@ def _run_cli(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                 clear_root_flags=not args.keep_root_flags,
             )
             if args.sign:
-                result_bytes = sign_container(args.probe.resolve(strict=True), result_bytes)
-                info["signed"] = True
-                info["digest"] = result_bytes[4:20].hex()
+                result_bytes, signed_view, signing = sign_container_with_scope(
+                    args.probe.resolve(strict=True), result_bytes
+                )
+                info["signed"] = signing["archive_signed"]
+                info["digest"] = signing["archive_digest"]
+                info["signed_view"] = signing["signed_view"]
+                info["signed_view_digest"] = signing["signed_view_digest"]
+                info["signing_scope"] = signing["scope"]
             else:
                 info["signed"] = False
+                info["digest"] = None
+                info["signed_view"] = False
+                info["signed_view_digest"] = None
+                info["signing_scope"] = "none"
     elif raw[:4] == BITCODE_MAGIC:
         if args.sign or args.pso_probe:
             parser.error("--sign and --pso-probe require a DXBC container input")
@@ -978,11 +1050,14 @@ def _run_cli(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             from probe_roots import validate_shader
 
             secs = parts(result_bytes)
-            validation_blob = _without_accc(result_bytes)
+            validation_blob = signed_view if signed_view is not None else _without_accc(result_bytes)
             info["validation"] = validate_shader(probe, validation_blob, secs[b"DXIL"],
                                                  optional_modes=("module",))
             if validation_blob != result_bytes:
                 info["validation"]["aco_parts_omitted"] = ["ACCC"]
+            info["validation"]["validation_scope"] = (
+                "container" if validation_blob == result_bytes else "dxil-view"
+            )
         else:
             run = subprocess.run([str(probe), "--module"], input=result_bytes, capture_output=True, check=True, timeout=10)
             rec = json.loads(run.stdout)
@@ -997,7 +1072,7 @@ def _run_cli(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         final_intrinsics = (info.get("validation") or {}).get("ir", {}).get("xbox_intrinsics")
         # Resolve the probe only when it will actually be used: without an inventory nothing runs.
         probe_path = args.pso_probe.resolve(strict=True) if final_intrinsics is not None else args.pso_probe
-        pso_blob = _without_accc(result_bytes)
+        pso_blob = signed_view if signed_view is not None else _without_accc(result_bytes)
         info["pso"] = check_compute_pso(
             probe_path,
             pso_blob,
@@ -1012,6 +1087,25 @@ def _run_cli(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                 "the module was not disassembled, so nothing was submitted",
                 file=sys.stderr,
             )
+
+    if info["kind"] == "dxbc":
+        validation = info.get("validation")
+        container_validated = bool(
+            validation and validation["container"].get("status") == "0x00000000" and
+            validation["module"].get("status", validation["module"].get("call_hr")) == "0x00000000"
+        )
+        validation_scope = (validation or {}).get(
+            "validation_scope", "dxil-view" if b"ACCC" in parts(result_bytes) else "container"
+        )
+        saved_container_validated = container_validated and validation_scope == "container"
+        info["saved_artifact"] = {
+            "file": str(args.output),
+            "signed": bool(info.get("signed")),
+            "container_validated": saved_container_validated,
+            "validation_scope": validation_scope if validation else "not-run",
+            "desktop_ready": bool(info.get("signed") and saved_container_validated),
+            "omitted_from_signed_view": signing["omitted_parts"] if signing else [],
+        }
 
     print(json.dumps(info, indent=2))
     return 0

@@ -25,9 +25,12 @@ and `ACCC` on a non-compute DXIL program are refused with an explicit message.
 The validator reads the framing only and never executes the ACO program. DXIL
 validation, signing and D3D12 pipeline creation use a container view with the
 `ACCC` part removed, because the desktop validator and D3D12 WARP reject that
-custom FourCC. The result records `aco_parts_omitted: ["ACCC"]` for the PSO
-check and still writes the signed container with the original `ACCC` payload.
-A compute-catalogue export uses the same DXIL view, so its `.dxil` entry omits
+custom FourCC. The signed view is kept separate from the archive written to
+the requested output. That archive retains the original `ACCC` payload and a
+zero DXBC digest. Reports mark it `signed: false` and `desktop_ready: false`,
+while `signed_view: true` and `signing_scope: "dxil-view"` describe the DXIL
+view. The saved-artifact record names the source of the validation. A
+compute-catalogue export uses the signed DXIL view, so its `.dxil` entry omits
 the Xbox-only `ACCC` part.
 
 Measured on 28 November 2026 with dxcompiler_xs 1.8, build
@@ -58,12 +61,18 @@ produced a 3,684-byte desktop container, changed the DXIL triple from
 This checks container translation; no desktop adapter executed that synthetic
 shader.
 
-The same output was signed through `root_probe --sign`. Container and module
-validation both returned `0x00000000` on the view without `ACCC`, and WARP
-created the compute pipeline with `0x00000000`. Submitting the signed file with
-`ACCC` present returned `0x80070057`. The signed output retained the original
-672-byte `ACCC` payload and a nonzero DXBC digest. The PSO report therefore
-names `ACCC` in `aco_parts_omitted` so it applies to the DXIL view.
+The same container was passed through `root_probe --sign`. Container and module
+validation both returned `0x00000000` on the signed view without `ACCC`, and
+WARP created the compute pipeline with `0x00000000`. Submitting the complete
+container with `ACCC` present returned `0x80070057`. The saved archive retained
+the original 672-byte `ACCC` payload and a zero DXBC digest. Its report carried
+`signed: false`, `digest: null`, `signed_view: true`, `signing_scope:
+"dxil-view"` and `desktop_ready: false` in the `saved_artifact` record. CLI and
+PE-mode reports use the same split. `signed_count` counts signed saved archives.
+`signed_view_count` counts signed DXIL views. A preserved `ACCC` archive adds to
+the latter and contributes zero to the former. PE reports also keep
+`saved_artifact_validated_count` and `desktop_ready_count` at zero for that
+archive.
 
 The check runs on Linux without dxc and covers case loading, hashing, manifest
 verification, triple checks and the missing-dxc skip. build returns 77 when
