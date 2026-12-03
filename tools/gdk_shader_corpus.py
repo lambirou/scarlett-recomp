@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Compile an original HLSL corpus with the GDK dxc and retarget it.
 
-The Xbox container and the desktop container stay outside the repository. The
-HLSL sources are original and versioned; only SHA-256 values and sizes are
-recorded in the manifest.
+The Xbox container and the desktop container stay outside the repository. A GDK
+xdxc executable may be supplied as --dxc; its compute ACCC part is validated
+and preserved while the DXIL part is retargeted. The HLSL sources are original
+and versioned; only SHA-256 values and sizes are recorded in the manifest.
 
 Commands:
   build --gdk-root <GXDK> --corpus <dir> --out <dir> [--dxc <path>] [--require]
@@ -20,6 +21,8 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+
+from resource_inventory import accc_compute_part, parts
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -91,9 +94,9 @@ def compile_case(case, corpus, out, dxc):
     if retarget.returncode != 0:
         return {"name": case["name"], "error": (retarget.stdout + retarget.stderr).strip()}
     try:
-        dxil = json.loads(retarget.stdout)
+        retarget_report = json.loads(retarget.stdout)
     except json.JSONDecodeError:
-        dxil = {"raw": retarget.stdout.strip()}
+        retarget_report = {"raw": retarget.stdout.strip()}
     return {
         "name": case["name"],
         "source": case["source"],
@@ -111,7 +114,8 @@ def compile_case(case, corpus, out, dxc):
             "bytes": desktop.stat().st_size,
             "sha256": sha256(desktop),
         },
-        "dxil": dxil.get("dxil", dxil),
+        "dxil": retarget_report.get("dxil", retarget_report),
+        "accc": retarget_report.get("accc"),
     }
 
 
@@ -156,6 +160,7 @@ def verify_command(args):
         if "error" in case:
             errors.append(case["name"] + ": build error recorded")
             continue
+        container_accc = {}
         for kind in ("xbox", "desktop"):
             record = case.get(kind)
             if not record:
@@ -169,6 +174,20 @@ def verify_command(args):
                 errors.append(f"{case['name']}: {kind} hash mismatch")
             if path.stat().st_size != record["bytes"]:
                 errors.append(f"{case['name']}: {kind} size mismatch")
+            if case.get("accc") is not None:
+                try:
+                    payload = parts(path.read_bytes()).get(b"ACCC")
+                    if payload is None:
+                        errors.append(f"{case['name']}: {kind} has no ACCC part")
+                    else:
+                        parsed = accc_compute_part(payload)
+                        if parsed != case["accc"]:
+                            errors.append(f"{case['name']}: {kind} ACCC report mismatch")
+                        container_accc[kind] = payload
+                except (OSError, ValueError) as error:
+                    errors.append(f"{case['name']}: {kind} ACCC: {error}")
+        if len(container_accc) == 2 and container_accc["xbox"] != container_accc["desktop"]:
+            errors.append(f"{case['name']}: ACCC payload changed during retarget")
         dxil = case.get("dxil", {})
         if dxil.get("original_triple") != "dxil-ms-xb2":
             errors.append(f"{case['name']}: source triple {dxil.get('original_triple')!r}")
@@ -193,7 +212,7 @@ def main(argv=None):
     build.add_argument("--gdk-root", required=True)
     build.add_argument("--corpus", required=True)
     build.add_argument("--out", required=True)
-    build.add_argument("--dxc")
+    build.add_argument("--dxc", help="DXC or xdxc executable (defaults to the GDK dxc)")
     build.add_argument("--require", action="store_true")
     build.add_argument("--keep-going", action="store_true")
     build.set_defaults(func=build_command)

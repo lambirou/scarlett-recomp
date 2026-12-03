@@ -64,6 +64,61 @@ def parts(blob):
     return result
 
 
+ACCC_MAX_SECTIONS = 64
+
+
+def accc_compute_part(payload):
+    """Validate the FSPX directory in a GDK xdxc compute ACCC part.
+
+    The returned offsets are relative to the ACCC payload. Validate the
+    directory before retargeting the DXIL part so a malformed custom part is
+    reported explicitly instead of being carried into a desktop container as
+    an unknown section.
+    """
+    if len(payload) < 16:
+        raise ValueError("Truncated ACCC FSPX header")
+    magic, version, count, declared_size = struct.unpack_from("<4sIII", payload)
+    if magic != b"FSPX":
+        raise ValueError("Invalid ACCC FSPX magic")
+    if version != 1:
+        raise ValueError(f"Unsupported ACCC FSPX version {version}")
+    if not 0 < count <= ACCC_MAX_SECTIONS:
+        raise ValueError("Invalid ACCC FSPX section count")
+    if declared_size != len(payload):
+        raise ValueError("ACCC FSPX size disagrees with part")
+    table_end = 16 + 16 * count
+    if table_end > len(payload):
+        raise ValueError("Truncated ACCC FSPX section table")
+
+    sections = []
+    spans = []
+    for index in range(count):
+        tag, offset, size, flags = struct.unpack_from("<4I", payload, 16 + 16 * index)
+        if offset < table_end or size == 0:
+            raise ValueError("Invalid ACCC FSPX section range")
+        if offset > len(payload) or size > len(payload) - offset:
+            raise ValueError(f"ACCC FSPX section {tag} outside its part")
+        sections.append({"tag": tag, "offset": offset, "size": size, "flags": flags})
+        spans.append((offset, offset + size))
+    if _parts_overlap(spans):
+        raise ValueError("Overlapping ACCC FSPX sections")
+
+    code = [section for section in sections if section["tag"] == 6]
+    if len(code) != 1:
+        raise ValueError("Expected exactly one ACCC FSPX compute code section")
+    if code[0]["size"] <= 0x24:
+        raise ValueError("Truncated ACCC FSPX compute code section")
+    return {
+        "format": "FSPX",
+        "version": version,
+        "part_bytes": len(payload),
+        "offset_base": "ACCC payload",
+        "sections": sections,
+        "code_offset": code[0]["offset"],
+        "code_size": code[0]["size"],
+    }
+
+
 def dxil_program(data, offset):
     """Check container/part extents and DXIL bitcode framing; no shader execution."""
     if offset < 0 or len(data) - offset < 32 or data[offset:offset + 4] != b"DXBC":

@@ -178,6 +178,30 @@ def _inject_xb2_into_container(blob: bytes, *, abbreviate_name: bool = False) ->
     return rt.build_dxbc_container(rebuilt, digest=bytes(range(1, 17)))
 
 
+def _pack_accc(sections, *, version=1, declared_size=None, trailing=b""):
+    """Build a synthetic GDK xdxc compute ACCC/FSPX payload."""
+    table_end = 16 + 16 * len(sections)
+    body = bytearray()
+    records = []
+    for tag, content, flags in sections:
+        offset = table_end + len(body)
+        body.extend(content)
+        records.append(struct.pack("<4I", tag, offset, len(content), flags))
+    total = table_end + len(body) + len(trailing)
+    size = total if declared_size is None else declared_size
+    return (struct.pack("<4sIII", b"FSPX", version, len(sections), size)
+            + b"".join(records) + bytes(body) + trailing)
+
+
+def _synthetic_accc():
+    return _pack_accc([
+        (0, b"packet", 0),
+        (1, b"pso-metadata", 0),
+        (6, bytes(0x24) + b"\x00\x00\x81\xbf", 0),
+        (7, b"compute-metadata", 0),
+    ], trailing=b"padding")
+
+
 def check_pure_python_controls() -> None:
     # 0. VBR operands are limited to the unsigned 64-bit range.
     for value in (0, 1, (1 << 64) - 1):
@@ -241,8 +265,9 @@ def check_pure_python_controls() -> None:
     dxil_part = struct.pack("<II4sIII", (5 << 16) | 0x65, (24 + len(body)) // 4, b"DXIL", 0x105, 112, len(bc)) + body
     stat_part = rt.pack_dxil_program((5 << 16) | 0x65, 0x105, bc)
     rts0_part = struct.pack("<6I", 2, 0, 24, 0, 0, 0x03000001)
+    accc_part = _synthetic_accc()
     synth_dxbc = rt.build_dxbc_container(
-        [(b"RTS0", rts0_part), (b"STAT", stat_part), (b"DXIL", dxil_part)],
+        [(b"RTS0", rts0_part), (b"STAT", stat_part), (b"DXIL", dxil_part), (b"ACCC", accc_part)],
         digest=b"\xaa" * 16,
     )
     assert dxil_program(synth_dxbc, 0)
@@ -254,7 +279,12 @@ def check_pure_python_controls() -> None:
     assert cinfo["stat_retargeted"] is True
     assert cinfo["original_root_flags"] == "0x3000001"
     assert cinfo["cleared_root_flags"] == "0x3000000"
+    assert cinfo["accc"]["format"] == "FSPX"
+    assert cinfo["accc"]["version"] == 1
+    assert cinfo["accc"]["code_size"] == 0x28
+    assert len(cinfo["accc"]["sections"]) == 4
     out_secs = parts(out_dxbc)
+    assert out_secs[b"ACCC"] == accc_part
     assert struct.unpack_from("<I", out_secs[b"RTS0"], 20)[0] == 1
     _, _, new_off, new_bc = rt.unpack_dxil_program(out_secs[b"DXIL"])
     assert new_off == 16
@@ -269,7 +299,8 @@ def check_pure_python_controls() -> None:
         catalogue = Path(directory) / "catalogue"
         expected = catalogue / f"{hashlib.sha256(synth_dxbc).hexdigest()}.dxil"
         assert rt.export_compute_catalogue_entry(catalogue, synth_dxbc, signed, accepted) == expected
-        assert expected.read_bytes() == signed
+        assert expected.read_bytes() == rt._without_accc(signed)
+        assert b"ACCC" not in parts(expected.read_bytes())
         assert rt.export_compute_catalogue_entry(catalogue, synth_dxbc, out_dxbc, accepted) is None
         missing_root = rt.build_dxbc_container([(b"DXIL", out_secs[b"DXIL"])], digest=b"\x01" * 16)
         assert rt.export_compute_catalogue_entry(catalogue, synth_dxbc, missing_root, accepted) is None
@@ -295,6 +326,42 @@ def check_pure_python_controls() -> None:
     kept_dxbc, kept_info = rt.retarget_container(synth_dxbc, clear_root_flags=False)
     assert kept_info["cleared_root_flags"] == "0x0"
     assert struct.unpack_from("<I", parts(kept_dxbc)[b"RTS0"], 20)[0] == 0x03000001
+
+    def refuse_accc(payload, message, *, dxil=None):
+        malformed = rt.build_dxbc_container([
+            (b"STAT", stat_part),
+            (b"DXIL", dxil_part if dxil is None else dxil),
+            (b"ACCC", payload),
+        ])
+        try:
+            rt.retarget_container(malformed)
+        except ValueError as exc:
+            assert message in str(exc), str(exc)
+        else:
+            raise AssertionError(f"Accepted malformed ACCC part: {message}")
+
+    refuse_accc(b"NOPE" + accc_part[4:], "magic")
+    refuse_accc(struct.pack("<4sIII", b"FSPX", 2, 4, len(accc_part)) + accc_part[16:], "version 2")
+    refuse_accc(_pack_accc([], version=1), "section count")
+    refuse_accc(_pack_accc([(index % 8, b"x", 0) for index in range(65)]), "section count")
+    refuse_accc(_pack_accc([
+        (0, b"packet", 0), (1, b"metadata", 0),
+    ]), "compute code section")
+    refuse_accc(_pack_accc([(6, bytes(0x24), 0)]), "Truncated ACCC FSPX compute code section")
+    refuse_accc(_pack_accc([(6, bytes(0x24) + b"code", 0)], declared_size=1), "size disagrees")
+    truncated_table = struct.pack("<4sIII", b"FSPX", 1, 2, 32) + bytes(16)
+    refuse_accc(truncated_table, "section table")
+    outside = bytearray(accc_part)
+    struct.pack_into("<I", outside, 16 + 3 * 16 + 4, len(outside))
+    refuse_accc(bytes(outside), "outside its part")
+    inside_table = bytearray(accc_part)
+    struct.pack_into("<I", inside_table, 16 + 4, 79)
+    refuse_accc(bytes(inside_table), "section range")
+    overlap = bytearray(accc_part)
+    struct.pack_into("<I", overlap, 16 + 8, 10)
+    refuse_accc(bytes(overlap), "Overlapping")
+    pixel_dxil = rt.pack_dxil_program(0x65, 0x105, bc)
+    refuse_accc(accc_part, "only supported for a compute", dxil=pixel_dxil)
 
     # 3. Negative controls for malformed inputs
     for bad_bc in (b"NOPE", rt.BITCODE_MAGIC + b"\x01\x00\x00\x00"):
@@ -348,7 +415,9 @@ def check_pure_python_controls() -> None:
         out_file = tmp_dir / "out.dxbc"
         bc_file = tmp_dir / "out.bc"
         fake_probe = tmp_dir / "fake_probe"
+        fake_device_probe = tmp_dir / "fake_device_probe"
         fake_probe.write_bytes(b"")
+        fake_device_probe.write_bytes(b"")
         in_file.write_bytes(synth_dxbc)
         cli_out = json.loads(subprocess.check_output([sys.executable, "-B", str(tool), str(in_file), str(out_file)]))
         assert cli_out["kind"] == "dxbc" and cli_out["signed"] is False and out_file.read_bytes() == out_dxbc
@@ -356,6 +425,14 @@ def check_pure_python_controls() -> None:
         assert cli_bc_run.returncode == 0, cli_bc_run.stderr
         cli_bc = json.loads(cli_bc_run.stdout)
         assert cli_bc["kind"] == "bitcode" and bc_file.read_bytes() == new_bc
+
+        pso_out = tmp_dir / "pso.out.dxbc"
+        pso_run = _run_cli([str(in_file), str(pso_out), "--pso-probe", str(fake_device_probe)])
+        assert pso_run.returncode == 0, pso_run.stderr
+        pso_report = json.loads(pso_run.stdout)
+        assert pso_report["pso"]["aco_parts_omitted"] == ["ACCC"]
+        assert pso_report["pso"]["gate"]["submitted"] is False
+        assert parts(pso_out.read_bytes())[b"ACCC"] == accc_part
 
         for bad_args in (
             [str(in_file), str(out_file), "--sign"],
@@ -395,11 +472,25 @@ def check_pure_python_controls() -> None:
     else:
         raise AssertionError("check_compute_pso accepted non-DXBC input")
 
-    signed_synth = out_dxbc[:4] + bytes(range(1, 17)) + out_dxbc[20:]
+    out_parts = parts(out_dxbc)
+    validator_view = rt._without_accc(out_dxbc)
+    validator_parts = parts(validator_view)
+    assert b"ACCC" not in validator_parts
+    assert set(validator_parts) == set(out_parts) - {b"ACCC"}
+    assert validator_parts[b"DXIL"] == out_parts[b"DXIL"]
+    signed_validation = rt.build_dxbc_container(list(validator_parts.items()), digest=bytes(range(1, 17)))
+    signed_sections = parts(signed_validation)
+    signed_synth = rt.build_dxbc_container([
+        (tag, out_parts[tag] if tag == b"ACCC" else signed_sections[tag]) for tag in out_parts
+    ], digest=bytes(range(1, 17)))
     with patch.object(rt.subprocess, "run") as mock_run:
-        mock_run.return_value = subprocess.CompletedProcess(["probe", "--sign"], 0, signed_synth, b"")
+        mock_run.return_value = subprocess.CompletedProcess(["probe", "--sign"], 0, signed_validation, b"")
         assert rt.sign_container(Path("probe"), out_dxbc) == signed_synth
         assert mock_run.call_args[0][0] == ["probe", "--sign"]
+        submitted = mock_run.call_args.kwargs["input"]
+        assert b"ACCC" not in parts(submitted)
+        assert parts(submitted)[b"DXIL"] == out_parts[b"DXIL"]
+        assert parts(rt.sign_container(Path("probe"), out_dxbc))[b"ACCC"] == out_parts[b"ACCC"]
 
         for bad_proc, expected in (
             (subprocess.CompletedProcess(["probe", "--sign"], 5, b"", b"validation error"), "validation error"),

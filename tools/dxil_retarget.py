@@ -10,7 +10,7 @@ import subprocess
 import sys
 from tempfile import NamedTemporaryFile
 
-from resource_inventory import parts
+from resource_inventory import accc_compute_part, parts
 
 BITCODE_MAGIC = b"BC\xc0\xde"
 SOURCE_TRIPLE = "dxil-ms-xb2"
@@ -538,6 +538,23 @@ def build_dxbc_container(part_list: list[tuple[bytes, bytes]], digest: bytes = b
     )
 
 
+def _without_accc(blob: bytes) -> bytes:
+    """Return a validator view without the custom compute ACO part."""
+    sections = parts(blob)
+    if b"ACCC" not in sections:
+        return blob
+    if b"DXIL" not in sections:
+        raise ValueError("DXBC container has no DXIL part")
+    version_type, _, _, _ = unpack_dxil_program(sections[b"DXIL"])
+    if version_type >> 16 != 5:
+        raise ValueError("ACCC FSPX part is only supported for a compute DXIL program")
+    accc_compute_part(sections[b"ACCC"])
+    return build_dxbc_container(
+        [(tag, payload) for tag, payload in sections.items() if tag != b"ACCC"],
+        digest=blob[4:20],
+    )
+
+
 def retarget_container(
     blob: bytes,
     *,
@@ -552,6 +569,11 @@ def retarget_container(
         raise ValueError("DXBC container has no DXIL part")
 
     ver_type, dxil_ver, orig_offset, orig_bc = unpack_dxil_program(sections[b"DXIL"])
+    accc_info = None
+    if b"ACCC" in sections:
+        if ver_type >> 16 != 5:
+            raise ValueError("ACCC FSPX part is only supported for a compute DXIL program")
+        accc_info = accc_compute_part(sections[b"ACCC"])
     new_bc, bc_info = retarget_bitcode(
         orig_bc,
         source_triple=source_triple,
@@ -597,6 +619,7 @@ def retarget_container(
         "dxil": bc_info,
         "original_bitcode_offset": orig_offset,
         "stat_retargeted": stat_retargeted,
+        "accc": accc_info,
         "notes": notes,
         "original_root_flags": hex(original_root_flags) if original_root_flags is not None else None,
         "cleared_root_flags": hex(cleared_root_flags),
@@ -607,10 +630,13 @@ def retarget_container(
 
 
 def sign_container(probe: Path, blob: bytes) -> bytes:
-    """Validate and sign a retargeted DXBC container via root_probe --sign (dxil.dll)."""
+    """Sign the DXIL view, then reattach a validated ACCC part unchanged."""
     if len(blob) < 32 or blob[:4] != b"DXBC":
         raise ValueError("Cannot sign non-DXBC input")
-    run = subprocess.run([str(probe), "--sign"], input=blob, capture_output=True, timeout=10)
+    sections = parts(blob)
+    accc = sections.get(b"ACCC")
+    signing_blob = _without_accc(blob) if accc is not None else blob
+    run = subprocess.run([str(probe), "--sign"], input=signing_blob, capture_output=True, timeout=10)
     if run.returncode != 0:
         diag = run.stderr.decode("utf-8", "replace").rstrip("\0\r\n")
         raise RuntimeError(f"DXIL signing failed (exit {run.returncode}): {diag or 'no diagnostics'}")
@@ -619,6 +645,15 @@ def sign_container(probe: Path, blob: bytes) -> bytes:
         raise RuntimeError("DXIL signer returned invalid DXBC output")
     if signed[4:20] == bytes(16):
         raise RuntimeError("DXIL signer left container digest zeroed")
+    if accc is not None:
+        signed_sections = parts(signed)
+        expected = set(sections) - {b"ACCC"}
+        if set(signed_sections) != expected:
+            raise RuntimeError("DXIL signer changed the container parts")
+        signed = build_dxbc_container(
+            [(tag, accc if tag == b"ACCC" else signed_sections[tag]) for tag in sections],
+            digest=signed[4:20],
+        )
     return signed
 
 
@@ -662,6 +697,10 @@ def export_compute_catalogue_entry(directory: Path, original: bytes, desktop: by
         status["triple"] != DESKTOP_TRIPLE or
         (status["container_status"], status["module_status"]) != ("0x00000000", "0x00000000") or
         len(desktop) < 32 or desktop[:4] != b"DXBC" or not any(desktop[4:20])):
+        return None
+    try:
+        desktop = _without_accc(desktop)
+    except ValueError:
         return None
     chunks = parts(desktop)
     version, *_ = unpack_dxil_program(chunks[b"DXIL"])
@@ -720,7 +759,10 @@ def validate_pe_containers(
                 skipped_non_dxil += 1
                 continue
 
-            before = validate_shader(probe, blob, secs[b"DXIL"], optional_modes=("module",))
+            before_blob = _without_accc(blob)
+            before = validate_shader(probe, before_blob, secs[b"DXIL"], optional_modes=("module",))
+            if before_blob != blob:
+                before["aco_parts_omitted"] = ["ACCC"]
             xbox_calls = before["ir"]["xbox_call_sites"]
             if only_without_xbox_calls and reaches_xbox(before["ir"]["xbox_intrinsics"]):
                 skipped_xbox_intrinsics += 1
@@ -734,7 +776,8 @@ def validate_pe_containers(
                 clear_root_flags=clear_root_flags,
             )
             retargeted_secs = parts(retargeted_blob)
-            after = validate_shader(probe, retargeted_blob, retargeted_secs[b"DXIL"], optional_modes=("module",))
+            after = validate_shader(probe, _without_accc(retargeted_blob), retargeted_secs[b"DXIL"],
+                                    optional_modes=("module",))
             # The gate reads the final module: calls removed or lowered by the adapter are gone here.
             from xbox_intrinsic_gate import decide
 
@@ -748,8 +791,11 @@ def validate_pe_containers(
                 signed = True
                 digest = retargeted_blob[4:20].hex()
             if pso_probe is not None and after["container"].get("status") == "0x00000000":
-                pso_result = check_compute_pso(pso_probe, retargeted_blob, warp_only=warp_only,
+                pso_blob = _without_accc(retargeted_blob)
+                pso_result = check_compute_pso(pso_probe, pso_blob, warp_only=warp_only,
                                                intrinsics=after["ir"]["xbox_intrinsics"])
+                if pso_blob != retargeted_blob:
+                    pso_result["aco_parts_omitted"] = ["ACCC"]
 
             saved_path = None
             if output_dir is not None:
@@ -774,6 +820,7 @@ def validate_pe_containers(
                     "module_status": before["module"].get("status"),
                     "container_diagnostics": before["container"]["diagnostics"],
                     "module_diagnostics": before["module"]["diagnostics"],
+                    "aco_parts_omitted": before.get("aco_parts_omitted", []),
                 },
                 "after": {
                     "triple": after["ir"]["target_triple"],
@@ -781,6 +828,7 @@ def validate_pe_containers(
                     "module_status": after["module"].get("status"),
                     "container_diagnostics": after["container"]["diagnostics"],
                     "module_diagnostics": after["module"]["diagnostics"],
+                    "aco_parts_omitted": ["ACCC"] if b"ACCC" in retargeted_secs else [],
                 },
                 "output_file": saved_path,
             }
@@ -930,7 +978,11 @@ def _run_cli(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             from probe_roots import validate_shader
 
             secs = parts(result_bytes)
-            info["validation"] = validate_shader(probe, result_bytes, secs[b"DXIL"], optional_modes=("module",))
+            validation_blob = _without_accc(result_bytes)
+            info["validation"] = validate_shader(probe, validation_blob, secs[b"DXIL"],
+                                                 optional_modes=("module",))
+            if validation_blob != result_bytes:
+                info["validation"]["aco_parts_omitted"] = ["ACCC"]
         else:
             run = subprocess.run([str(probe), "--module"], input=result_bytes, capture_output=True, check=True, timeout=10)
             rec = json.loads(run.stdout)
@@ -945,12 +997,15 @@ def _run_cli(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         final_intrinsics = (info.get("validation") or {}).get("ir", {}).get("xbox_intrinsics")
         # Resolve the probe only when it will actually be used: without an inventory nothing runs.
         probe_path = args.pso_probe.resolve(strict=True) if final_intrinsics is not None else args.pso_probe
+        pso_blob = _without_accc(result_bytes)
         info["pso"] = check_compute_pso(
             probe_path,
-            result_bytes,
+            pso_blob,
             warp_only=args.warp_only,
             intrinsics=final_intrinsics,
         )
+        if pso_blob != result_bytes:
+            info["pso"]["aco_parts_omitted"] = ["ACCC"]
         if info["pso"]["gate"]["verdict"] == NOT_CHECKED:
             print(
                 "warning: --pso-probe needs --probe to gate the final module; "
