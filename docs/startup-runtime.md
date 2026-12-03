@@ -1582,6 +1582,20 @@ the stop. The report copies only the 32-bit exception code and whether it was fi
 Check with `python3 -B tests/startup_triage_run_check.py` (ctest
 `startup_triage_run`).
 
+`tools/startup/mesh86_trace_report.py <log path> --mesh86-key <key> --srv t20`
+correlates a Mesh86 material-refusal descriptor with the slot-133 placement
+that covers its decoded guest range and with a selected
+`x2w-mesh86-trace` call. The report carries the descriptor words, guest
+address and byte count, placement and backing class, `writer-submit` and
+`fence-submit`, producer queue, and forwarded consumer queue. Pass `--call N`
+when more than one root-SRV trace call exists. A raw guest V# is decoded from
+the words the material trace already prints. A view token, an absent placement,
+an absent trace, or a truncated log is named under `missing fields` rather than
+guessed from line order. The utility is read-only and complements
+`X2W_MESH86_WRITER_TRACE`; it does not alter runtime memory semantics. Its
+synthetic positive and negative cases run with
+`ctest --preset dev --no-tests=error -R '^startup_mesh86_trace_report$'`.
+
 `tools/startup/refusal_census.py --cache <X2W_SHADER_CACHE dir> --log <stderr> [--log ...]` ranks the
 refused shader keys of a run by their blocked weight. Each `<key>.fail` contributes its first line.
 The weight uses the largest logged failure count for the key. A `compute census key` line counts
