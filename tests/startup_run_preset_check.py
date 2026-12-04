@@ -63,7 +63,7 @@ bad = copy.deepcopy(rp.OPTIONS)
 bad["render"] = ("-Rendering", "switch")
 check(len(missing_flags(bad)) == 1, "control: a misspelt switch is not caught")
 
-pkg = Path("/pkg") if sys.platform != "win32" else Path("C:/pkg")
+pkg = Path("C:/pkg")
 combos = list(itertools.product(presets["os"], presets["console"], presets["gpu"]))
 check(set(presets["console"]) == {"x", "s"} and set(presets["gpu"]) == {"nvidia", "amd"}
       and set(presets["os"]) == {"win11", "win10"}, "the choices are x/s, nvidia/amd, win11/win10")
