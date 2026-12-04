@@ -1,0 +1,2462 @@
+#include <d3d12.h>
+#include <d3dcompiler.h>
+#include <dxgi1_6.h>
+#include <cstdio>
+#include <cctype>
+#include <cstdlib>
+#include <cstring>
+#include <wrl/client.h>
+
+#include <algorithm>
+#include <array>
+#include <fstream>
+#include <iterator>
+#include <memory>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "startup_stream_draw.h"
+#include "startup_stream_setup.h"
+#include "startup_slot67_indirect.h"
+#include "../src/startup_stubs/linear_buffer_report.h"
+
+#ifdef OFFSCREEN_AGILITY_620
+extern "C" {
+__declspec(dllexport) extern const UINT D3D12SDKVersion = 620;
+__declspec(dllexport) const char* D3D12SDKPath = ".\\D3D12\\";
+}
+#endif
+
+using Microsoft::WRL::ComPtr;
+extern "C" __declspec(dllimport) HRESULT WINAPI D3D12XboxCreateDevice(IUnknown*, const void*, REFIID, void**);
+extern "C" __declspec(dllimport) void x2w_d3d12_compute_census();
+extern "C" __declspec(dllimport) UINT64 x2w_d3d12_snapshot_pool_used();
+extern "C" __declspec(dllimport) bool x2w_d3d12_linear_buffer_info(void*, X2wLinearBufferInfo*);
+extern "C" __declspec(dllimport) BOOL x2w_d3d12_record_uncreated_buffer_srv(void* resource, const void* desc,
+                                                                           UINT desc_bytes, UINT64 title_cpu);
+
+// A slot-55 patch is a tagged union with room for the full eight-target blend state.
+struct Patch { UINT tag; D3D12_BLEND_DESC blend; };
+static_assert(sizeof(Patch) == 0x14c);
+
+static bool derive(void* device, void*& pipeline, bool child)
+{
+    using Create = HRESULT (WINAPI*)(void*, void*, UINT, const Patch*, REFIID, void**);
+    auto create = reinterpret_cast<Create>((*static_cast<void***>(device))[55]);
+    Patch preserve{2}, write{2}, sample_mask{3};
+    const UINT all_samples = ~0u;
+    std::memcpy(&sample_mask.blend, &all_samples, sizeof(all_samples));
+    auto& t = preserve.blend.RenderTarget[0];
+    t = {TRUE, FALSE, D3D12_BLEND_ONE, D3D12_BLEND_ZERO, D3D12_BLEND_OP_ADD, D3D12_BLEND_ZERO,
+         D3D12_BLEND_ONE, D3D12_BLEND_OP_ADD, D3D12_LOGIC_OP_NOOP, D3D12_COLOR_WRITE_ENABLE_ALL};
+    write.blend = preserve.blend;
+    write.blend.RenderTarget[0].SrcBlendAlpha = D3D12_BLEND_ONE;
+    write.blend.RenderTarget[0].DestBlendAlpha = D3D12_BLEND_ZERO;
+    void* next = nullptr;
+    if (create(device, pipeline, 1, nullptr, __uuidof(ID3D12PipelineState), &next) != E_INVALIDARG || next) return false;
+    if (FAILED(create(device, pipeline, 1, &preserve, __uuidof(ID3D12PipelineState), &next)) || !next) return false;
+    pipeline = next;
+    if (child) {
+        Patch patches[] = {preserve, write, sample_mask};
+        if (FAILED(create(device, pipeline, 3, patches, __uuidof(ID3D12PipelineState), &next)) || !next) return false;
+        pipeline = next;
+    }
+    // A grandchild with only a non-blend patch keeps its nearest ancestor's state.
+    if (FAILED(create(device, pipeline, 1, &sample_mask, __uuidof(ID3D12PipelineState), &next)) || !next) return false;
+    pipeline = next;
+    return true;
+}
+
+// A slot-57 description as the stand-in reads it: 64-bit words 0 (root signature), 1-2 (state block
+// A and its size), 5-6 and 9-10 (the two shaders). spec lists "offset:word" pairs in hex, written
+// into state block A. The vertex layout (tag 4 at +0x004) has eight blend words starting at +0xD0.
+// Reuse the stream pipeline's shader files and serialized root. A fixture that binds the root on the list
+// can also pass the same wrapped root directly.
+static bool create_slot57(void* device, const char* vs_path, const char* ps_path, const char* root_path, const char* spec,
+                          void*& pipeline, void* root = nullptr)
+{
+    static std::vector<char> vs, ps;
+    std::ifstream vs_file(vs_path, std::ios::binary), ps_file(ps_path, std::ios::binary);
+    vs.assign(std::istreambuf_iterator<char>(vs_file), {});
+    ps.assign(std::istreambuf_iterator<char>(ps_file), {});
+    if (vs.empty() || ps.empty()) return false;
+    if (!root) {
+        std::ifstream root_file(root_path, std::ios::binary);
+        const std::vector<char> blob{std::istreambuf_iterator<char>(root_file), {}};
+        using CreateRoot = HRESULT (WINAPI*)(void*, UINT, const void*, SIZE_T, REFIID, void**);
+        if (blob.empty() || FAILED(reinterpret_cast<CreateRoot>((*static_cast<void***>(device))[16])(
+                device, 0, blob.data(), blob.size(), __uuidof(ID3D12RootSignature), &root))) return false;
+    }
+    alignas(8) static unsigned char desc[0x300];
+    alignas(8) static unsigned char state_a[0x200];
+    const UINT vertex_layout = 4;
+    std::memcpy(state_a + 0x004, &vertex_layout, sizeof(vertex_layout));
+    for (const char* at = spec; *at;) {
+        char* end = nullptr;
+        const unsigned long offset = std::strtoul(at, &end, 16);
+        if (*end != ':' || offset % 4 || offset + 4 > sizeof(state_a)) return false;
+        const UINT word = static_cast<UINT>(std::strtoul(end + 1, &end, 16));
+        std::memcpy(state_a + offset, &word, sizeof(word));
+        if (*end && *end != ',') return false;
+        at = *end ? end + 1 : end;
+    }
+    const UINT64 words[12] = {reinterpret_cast<UINT64>(root), reinterpret_cast<UINT64>(state_a), sizeof(state_a), 0, 0,
+                              reinterpret_cast<UINT64>(vs.data()), vs.size(), 0, 0, reinterpret_cast<UINT64>(ps.data()), ps.size(), 0};
+    std::memcpy(desc, words, sizeof(words));
+    using Create = HRESULT (WINAPI*)(void*, const void*, REFIID, void**);
+    pipeline = nullptr;
+    return SUCCEEDED(reinterpret_cast<Create>((*static_cast<void***>(device))[57])(device, desc, __uuidof(ID3D12PipelineState), &pipeline)) &&
+           pipeline;
+}
+
+// Binds the pipeline on a guest list and records `calls` ExecuteIndirect calls (list slot 61) with a Draw or a
+// Dispatch signature. No root or target is bound, so every call is refused and nothing is drawn.
+static bool bind_and_execute_indirect(void* device, void* pipeline, bool dispatch, int calls)
+{
+    auto* guest = static_cast<ID3D12Device*>(device);
+    D3D12_INDIRECT_ARGUMENT_DESC argument{};
+    argument.Type = dispatch ? D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH : D3D12_INDIRECT_ARGUMENT_TYPE_DRAW;
+    const D3D12_COMMAND_SIGNATURE_DESC signature_desc{
+        dispatch ? UINT{sizeof(D3D12_DISPATCH_ARGUMENTS)} : UINT{sizeof(D3D12_DRAW_ARGUMENTS)}, 1, &argument, 0};
+    ComPtr<ID3D12CommandSignature> signature;
+    ComPtr<ID3D12CommandAllocator> allocator;
+    if (FAILED(guest->CreateCommandSignature(&signature_desc, nullptr, IID_PPV_ARGS(&signature))) ||
+        FAILED(guest->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator)))) return false;
+    const auto slots = [](void* object) { return *static_cast<void***>(object); };
+    using CreateList = HRESULT (WINAPI*)(void*, const void*, void*, void*, REFIID, void**);
+    const UINT list_desc[]{D3D12_COMMAND_LIST_TYPE_DIRECT, 2, 1, 0};
+    void* list = nullptr;
+    if (FAILED(reinterpret_cast<CreateList>(slots(device)[73])(device, list_desc, allocator.Get(), nullptr,
+                                                                 __uuidof(ID3D12GraphicsCommandList), &list)) || !list) return false;
+    using Reset = HRESULT (WINAPI*)(void*, void*, void*, void*);
+    using Bind = void (WINAPI*)(void*, void*);
+    using Execute = void (WINAPI*)(void*, void*, UINT, void*, UINT64, void*, UINT64);
+    using Close = HRESULT (WINAPI*)(void*);
+    if (FAILED(reinterpret_cast<Reset>(slots(list)[139])(list, allocator.Get(), nullptr, nullptr))) return false;
+    reinterpret_cast<Bind>(slots(list)[25])(list, pipeline);
+    for (int i = 0; i < calls; ++i) reinterpret_cast<Execute>(slots(list)[61])(list, signature.Get(), 1, nullptr, 0, nullptr, 0);
+    const bool closed = SUCCEEDED(reinterpret_cast<Close>(slots(list)[9])(list));
+    static_cast<IUnknown*>(list)->Release();
+    return closed;
+}
+
+// A slot-86 pipeline with desktop shaders that use no resources, over the stream root: a desktop pipeline.
+static void* desktop_pipeline(void* device)
+{
+    static const char vs_text[] = "float4 main(uint id : SV_VertexID) : SV_Position { return float4(0, 0, 0, 1); }";
+    static const char ps_text[] = "float4 main() : SV_Target { return float4(1, 0, 0, 1); }";
+    ComPtr<ID3DBlob> vs, ps;
+    if (FAILED(D3DCompile(vs_text, sizeof(vs_text) - 1, nullptr, nullptr, nullptr, "main", "vs_5_0", 0, 0, &vs, nullptr)) ||
+        FAILED(D3DCompile(ps_text, sizeof(ps_text) - 1, nullptr, nullptr, nullptr, "main", "ps_5_0", 0, 0, &ps, nullptr)))
+        return nullptr;
+    struct alignas(void*) Root { D3D12_PIPELINE_STATE_SUBOBJECT_TYPE type; void* value; };
+    struct alignas(void*) Code { D3D12_PIPELINE_STATE_SUBOBJECT_TYPE type; D3D12_SHADER_BYTECODE value; };
+    struct alignas(void*) Formats { D3D12_PIPELINE_STATE_SUBOBJECT_TYPE type; D3D12_RT_FORMAT_ARRAY value; };
+    struct alignas(void*) Topology { D3D12_PIPELINE_STATE_SUBOBJECT_TYPE type; D3D12_PRIMITIVE_TOPOLOGY_TYPE value; };
+    struct { Root root; Code vs, ps; Formats targets; Topology topology; } stream{
+        {D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_ROOT_SIGNATURE, stream_root_signature()},
+        {D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_VS, {vs->GetBufferPointer(), vs->GetBufferSize()}},
+        {D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PS, {ps->GetBufferPointer(), ps->GetBufferSize()}},
+        {D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS, {{DXGI_FORMAT_R8G8B8A8_UNORM}, 1}},
+        {D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PRIMITIVE_TOPOLOGY, D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE}};
+    const D3D12_PIPELINE_STATE_STREAM_DESC desc{sizeof(stream), &stream};
+    using Create = HRESULT (WINAPI*)(void*, const D3D12_PIPELINE_STATE_STREAM_DESC*, REFIID, void**);
+    void* pipeline = nullptr;
+    return SUCCEEDED(reinterpret_cast<Create>((*static_cast<void***>(device))[86])(device, &desc, __uuidof(ID3D12PipelineState),
+                                                                                   &pipeline)) ? pipeline : nullptr;
+}
+
+// A slot-67 compute description as the stand-in reads it: 64-bit words 0 (root signature), 1-2 (state
+// block A), 3-4 (state block B: 20 fixed bytes, dwords 0x1234abcd, 0xffff0000, 0, 0, 0), 5-6 (program code), 7-8 (data blob), 9-10 (pointers into this
+// process: heap and stack) and 11 (a plain value). X2W_TEST_COMPUTE_ROOT=<file> creates the root signature
+// from that serialized blob instead of using the stream root.
+//
+// Cases (each pipeline is a placeholder):
+//   valid            the description twice
+//   order            valid, then refused (no root), then valid with another data blob
+//   code-limit       code of exactly 1 MiB (the program, then zeros)    code-over: 1 MiB + 1
+//   state-limit      state block A of exactly 4 KiB                     state-over: 4 KiB + 1
+//   data-limit       data blob of exactly 1 MiB                         data-over: 1 MiB + 1
+//   stateb-limit     state block B of exactly 4 KiB                     stateb-over: 4 KiB + 1
+//   data-pointer     valid, with the first data qword pointing at state block A
+//   code-zero, data-zero, no-root, code-unreadable, code-past-end, data-unreadable, state-unreadable,
+//   stateb-unreadable, desc-unreadable
+//   dispatch, dispatch-swapped, dispatch-none, dispatch-records32, dispatch-sampled, dispatch-sampled-unbound, dispatch-sampled-2x1, dispatch-sampled-depth, dispatch-heap,
+//   dispatch-heap-outside, dispatch-heap-word*, dispatch-input-*, dispatch-output-*: one creation, then dispatch_slot67 below
+//   texture-store and texture-array modes: one creation, then texture_slot67 below
+//   sampler-heap, sampler-heap-views-only: one creation, then sampler_heap_slot67 below
+// The unreadable cases point at a PAGE_NOACCESS page; code-past-end ends the code on the last byte before one.
+static void* slot67_pipeline;
+static void* slot67_root;
+static void* slot67_other_root;  // a second root signature object, for the root-change controls
+static std::array<void*, 21> native_refusal_pipelines;
+
+// The stand-in gives a committed resource title memory only through the title's exported __XMemAllocationHooks__
+// (title_resource_memory). This one hands out memory only while committed_title_memory is set, so every other mode
+// keeps committed resources without title memory, as before.
+static bool committed_title_memory;
+static void* __stdcall consumer_xmem_alloc(SIZE_T size, ULONGLONG)
+{
+    return committed_title_memory ? VirtualAlloc(nullptr, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) : nullptr;
+}
+extern "C" __declspec(dllexport) void* __XMemAllocationHooks__[2] = {reinterpret_cast<void*>(&consumer_xmem_alloc), nullptr};
+
+// A console resource through device slot 127 (CreateCommittedResource3).
+static void* make_committed(void* device, D3D12_HEAP_TYPE type, const D3D12_RESOURCE_DESC& desc, D3D12_RESOURCE_STATES state)
+{
+    using Create = HRESULT(WINAPI*)(void*, const D3D12_HEAP_PROPERTIES*, UINT, const D3D12_RESOURCE_DESC*, UINT, const void*,
+                                    void*, UINT, const void*, const GUID*, void**);
+    const D3D12_HEAP_PROPERTIES heap{type};
+    void* resource = nullptr;
+    const HRESULT hr = reinterpret_cast<Create>((*static_cast<void***>(device))[127])(
+        device, &heap, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr, nullptr, 0, nullptr, &__uuidof(ID3D12Resource), &resource);
+    return SUCCEEDED(hr) ? resource : nullptr;
+}
+
+// Case A of startup_gfx2hlsl_compute_check.py through the stand-in's own list: two root constants (word 0 by slot
+// 37, word 1 by slot 39; a slot 40 call with other words in between must not reach them), a
+// table (slot 35) of two 16-byte hardware buffer descriptors written into the title heap's memory, and Dispatch
+// (slot 14) of 3x2x2 groups with the slot 67 placeholder bound. Input and output are placed buffers 64 KiB apart
+// in one allocation, so both alias this process's memory and the result is read from that memory after the queue's
+// fence. dispatch-swapped exchanges the two descriptors (the output then names the buffer without unordered
+// access); dispatch-none records everything but the Dispatch. The 320 output words go to X2W_TEST_DISPATCH_OUT.
+// dispatch-records32 writes the table as 32-byte records, the layout the C++ compiler reads a table in
+// (startup_compute_dispatch_native_check.py): the output's descriptor at byte 32 and none at byte 16.
+// dispatch-sampled adds what the sampling variant of the case reads: a committed 1x1 RGBA8 texture filled by
+// CopyTextureRegion (list slot 16) and a shader resource view of it (device slot 18) whose token the stand-in
+// writes at table byte 64. dispatch-sampled-unbound creates no view, so that entry holds no token.
+// dispatch-sampled-2x1 makes the texture 2x1 with red 0 in its left texel and 1.0 in its right one.
+// dispatch-sampled-depth makes it 2x1 R32_FLOAT, a format a comparison sample reads: 1.0 left, 2.5 right.
+// dispatch-heap runs the program of startup_gfx2hlsl_heap_record_check.py: a third root constant, 2, indexes the
+// 32-byte heap record that holds the input descriptor (heap byte 64). Heap bytes 0 and 32 hold the output's
+// descriptor, so an index that is ignored or scaled by 16 names a buffer the dispatch refuses as an input.
+// dispatch-heap-outside sets the constant to 0x07ffffff, whose record is past any heap.
+// dispatch-heap-word runs the program of startup_gfx2hlsl_heap_word_check.py: the constant is 1 and picks the word
+// of the upload buffer at table byte 96 that holds the index, 2. dispatch-heap-word-outside makes that word
+// 0x07ffffff, dispatch-heap-word-past ends the buffer at that word, and dispatch-heap-word-placed names the placed
+// input buffer instead of upload memory.
+// Controls on the recorded state: dispatch-missing-word leaves out the slot 37 call; dispatch-root-changed sets
+// another compute root and the first one again after the constants, dispatch-same-root sets the same root again;
+// dispatch-reset closes and resets the list after the constants; dispatch-wrong-root records under the other
+// root; dispatch-same-buffer names the output buffer as the input too.
+// Input descriptors the dispatch refuses, one reason each: dispatch-input-empty has zero records (a nonzero base,
+// word 3 zero), dispatch-input-past ends 16 bytes past the input buffer, dispatch-input-unplaced names memory between
+// the two buffers, dispatch-input-copied a third buffer placed there at an offset the desktop cannot alias, and
+// dispatch-input-null (all four words zero, an unbound buffer) is not refused and reads zeros
+// (dispatch-records32-input-null: the same with the dispatch-records32 table);
+// dispatch-input-token writes the token of a texture view where the input descriptor was.
+// dispatch-input-token-typed and -raw replace it with a buffer view of the aliased input buffer (R32_UINT, or a raw
+// R32_TYPELESS view). dispatch-input-token-past records that typed view four elements past a custom-heap
+// buffer without calling slot 18, and the range is checked against the buffer's width.
+// dispatch-input-token-copied is a typed view of the buffer placed where the desktop cannot alias it.
+// dispatch-input-token-unknown writes a token id no view record has. dispatch-input-token-uav writes an
+// unordered-access token in the input slot. dispatch-input-token-sampler records a sampler in its own sampler
+// heap (a sampler descriptor is not valid in the compute view heap) and copies that token over the input.
+// Output descriptors the dispatch refuses, one reason each: dispatch-output-texture-token, -unplaced and -copied do
+// to the output what dispatch-input-token, -unplaced and -copied do to the input, dispatch-output-unaligned starts
+// the output 8 bytes into its buffer and dispatch-output-state places the output buffer in the unordered access state.
+// For any mode, X2W_TEST_DISPATCH_IN names 1280 bytes that replace the input words, and X2W_TEST_DISPATCH_FIELDS
+// names six words that replace, for the input and then the output descriptor, the stride (word 1 bits 16-31), the
+// record count (word 2) and word 3, which are otherwise 4, 320 and 0.
+// dispatch-uav-token-* writes the token of a slot-19 view of the output buffer at table byte 32. X2W_TEST_DISPATCH_UAV
+// names a D3D12_UNORDERED_ACCESS_VIEW_DESC that replaces the view; dispatch-uav-token-large views a committed buffer.
+// (The long case puts its input at 0x28000, not at a 64 KiB multiple like 0x20000: there the placed buffer would alias title memory
+// and the input would be read in place, never snapshotted, which is how an earlier version of this case passed without a snapshot.)
+// dispatch-input-snapshot-after-seed records a zero-filled snapshot first on the same list, then records the real input.
+// dispatch-input-snapshot-long: dispatch-input-snapshot with an 8 MiB input range (the descriptor declares 2M records; the program
+// reads the first 320 words) dispatched in 48 frames, 384 MiB of snapshots in all, with the queue completed between frames. The
+// snapshot pool holds 128 MiB, so every frame after the sixteenth reuses chunks the GPU is done with; a pool that is not recycled
+// refuses them. Every frame must translate and give the first frame's words.
+// Table controls bind away from the heap start or change the root/view heap after slot 35 without rebinding.
+// output_variable names the variable that holds the output path, so two concurrent calls can write two files.
+static int dispatch_slot67(IDXGIAdapter* adapter, void* device, const std::string& mode,
+                           const char* output_variable = "X2W_TEST_DISPATCH_OUT")
+{
+    constexpr UINT words = 320;
+    const bool keep_closed = mode == "dispatch-input-snapshot-long-keep";
+    const bool long_run = keep_closed || mode == "dispatch-input-snapshot-long";
+    const bool seed_snapshot = mode == "dispatch-input-snapshot-after-seed";
+    const bool snapshot_input = mode == "dispatch-input-snapshot" || seed_snapshot;
+    const bool mapped_over_copy_budget = mode == "dispatch-indirect-heap-mapped-over-copy-budget";
+    const bool mapped_exact_view = mapped_over_copy_budget || mode == "dispatch-indirect-heap-mapped-exact";
+    const bool cross_input_copy = mode.rfind("dispatch-input-copy-cross-", 0) == 0;
+    constexpr UINT cross_input_words = 8, cross_table_offset = 416;
+    constexpr UINT cross_input_bytes = cross_input_words * sizeof(UINT);
+    const bool gpu_view = mapped_exact_view || mode == "dispatch-input-memory-view-gpu" ||
+                          mode == "dispatch-input-memory-view-gpu-no-writer" || cross_input_copy;
+    constexpr UINT long_records = 2u << 20, long_frames = 48;
+    const bool shared_uav = mode == "dispatch-read-write-uav";
+    const bool typed_output_offset = mode == "dispatch-records32-output-offset";
+    const bool copied_hardware_output = mode == "dispatch-uav-copied-hardware";
+    const bool mixed_copied_output = copied_hardware_output || mode.rfind("dispatch-uav-token-copied-mixed-", 0) == 0;
+    const bool native_totals = mode == "dispatch-native-totals";
+    const bool native_refusals = mode == "dispatch-native-totals-refusals";
+    const bool compact_texture = mode.rfind("dispatch-sampled-compact", 0) == 0;
+    constexpr UINT compact_texture_slot = 0x161;
+    // dispatch-records32-input-at-<bytes>: dispatch-records32 with the input descriptor that many bytes into its buffer.
+    const std::string input_at = "dispatch-records32-input-at-";
+    const UINT input_offset = mode.rfind(input_at, 0) == 0 ? static_cast<UINT>(std::stoul(mode.substr(input_at.size()))) : 0;
+    const bool root_srv_indirect = mode == "dispatch-root-srv-copied-indirect";
+    const bool root_uav_indirect = mode == "dispatch-root-uav-copied-indirect";
+    const bool indirect = root_srv_indirect || root_uav_indirect || mode.rfind("dispatch-indirect-", 0) == 0;
+    const bool heap_waterfall = mode.rfind("dispatch-heap-waterfall", 0) == 0;
+    const bool pixel = mode.rfind("dispatch-indirect-pixel-", 0) == 0;
+    const bool write_zero = mode == "dispatch-indirect-pixel-zero";
+    const bool root_srv = mode.rfind("dispatch-root-srv", 0) == 0;
+    const bool root_cbv = mode.rfind("dispatch-root-cbv", 0) == 0;
+    const bool root_srv_copied_live = root_srv_indirect || mode == "dispatch-root-srv-copied-live";
+    const bool root_uav = mode.rfind("dispatch-root-uav", 0) == 0;
+    const bool root_uav_copied_live = root_uav_indirect || mode == "dispatch-root-uav-copied-live";
+    const bool test_writeback = root_uav_copied_live && std::getenv("X2W_TEST_COPIED_UAV_WRITEBACK");
+    const bool test_writeback_remap = test_writeback && std::getenv("X2W_TEST_COPIED_UAV_REMAP");
+    constexpr UINT cpu_override = 0xdecafbadu;
+    static constexpr UINT sentinel = 0xc5c5c5c5u;
+    constexpr UINT guard_words = 32;
+    const UINT groups_x = mode == "dispatch-indirect-zero" || write_zero || mode == "dispatch-indirect-pixel-omit" ? 0u :
+                          mode == "dispatch-indirect-2" || mode == "dispatch-indirect-pixel-2" ? 2u : 5u;
+    const bool indirect_sampled = mode.rfind("dispatch-indirect-sampled", 0) == 0;
+    const bool mapped_heap = mode.rfind("dispatch-indirect-heap-mapped", 0) == 0;
+    const bool mapped_sync_external = mode == "dispatch-indirect-heap-mapped-sync-external";
+    const bool mapped_sync = mapped_sync_external || mode == "dispatch-indirect-heap-mapped-sync";
+    const bool mapped_adopted_view = mode == "dispatch-indirect-heap-mapped-adopted-view";
+    const bool mapped_copied_view = mode == "dispatch-indirect-heap-mapped-copied-view";
+    const bool mapped_address_view = mode == "dispatch-indirect-heap-mapped-address-view";
+    const bool mapped_leased_address_view = mode == "dispatch-indirect-heap-mapped-leased-address-view";
+    constexpr UINT copied_view_offset = 0x3004, copied_view_bytes = 0x6000;
+    constexpr UINT address_view_offset = 0x1040, address_view_bytes = 0x3000;
+    constexpr UINT address_guard = 0x89abcdefu, address_view_update = 0x6b4cf2e1u;
+    const bool mapped_copied_index = mapped_adopted_view || mode == "dispatch-indirect-heap-mapped-copied-index";
+    const bool mapped_wide_output = mode == "dispatch-indirect-heap-mapped-typed-wide";
+    const bool mapped_typed_output = mode == "dispatch-indirect-heap-mapped-typed" || mapped_wide_output;
+    const bool heap_wide_copied = mode == "dispatch-indirect-heap-logical-wide-copied";
+    const bool heap_shared_argument = mode == "dispatch-indirect-heap-logical-shared";
+    const bool heap_wide = mode == "dispatch-indirect-heap-logical-wide" || heap_wide_copied;
+    const bool indirect_heap = mode == "dispatch-indirect-heap-logical" || heap_wide || heap_shared_argument || mapped_heap;
+    const D3D12_DISPATCH_ARGUMENTS groups = root_uav_indirect ? D3D12_DISPATCH_ARGUMENTS{1, 1, 1} :
+                                indirect_sampled || indirect_heap || root_srv_indirect ? D3D12_DISPATCH_ARGUMENTS{3, 2, 2}
+                                                                             : D3D12_DISPATCH_ARGUMENTS{groups_x, 1, 1};
+    constexpr UINT wide_input_bytes = 17u << 20;
+    constexpr UINT wide_input_words = wide_input_bytes / sizeof(UINT);
+    constexpr UINT wide_read_word = (16u << 20) / sizeof(UINT);
+    const UINT output_base = heap_wide ? wide_input_bytes + 0x10000 : 0x10000;
+    const SIZE_T mem_bytes = heap_wide ? output_base + 0x20000 : heap_waterfall ? 0x60000 :
+                             long_run ? 0x28000 + long_records * sizeof(UINT) :
+                             root_srv_indirect || mapped_leased_address_view ? 0x40000 :
+                             (indirect || root_srv) ? 0x30000 : 0x20000;
+    auto* memory = static_cast<UINT*>(VirtualAlloc(nullptr, mem_bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    if (!memory) return 70;
+    UINT* const buffers[2] = {memory + (heap_wide_copied ? 0x1000 / sizeof(UINT) : 0),
+                              memory + output_base / sizeof(UINT)};
+    UINT* const buffer2 = buffers[1] + 0x10000 / sizeof(UINT);
+    for (UINT i = 0; i < words; ++i) {
+        buffers[0][i] = 0x8b02a7f1u + i * 0x413b1u;
+        buffers[1][i] = sentinel;
+    }
+    if (root_uav) std::fill_n(buffers[1] + words, guard_words, sentinel);
+    std::array<UINT, words> wide_data{};
+    if (heap_wide) {
+        std::copy_n(buffers[0], words, wide_data.begin());
+        if (!heap_wide_copied) std::copy(wide_data.begin(), wide_data.end(), buffers[0] + wide_read_word);
+        std::fill_n(buffers[0], words, 0);
+    }
+    UINT fields[2][3] = {{4, heap_wide ? wide_input_words : long_run ? long_records : words, 0},
+                          {4, words, 0}};
+    const auto from_file = [](const char* variable, void* data, std::streamsize bytes) {
+        char path[MAX_PATH];
+        const DWORD n = GetEnvironmentVariableA(variable, path, MAX_PATH);
+        return !n || (n < MAX_PATH && std::ifstream(path, std::ios::binary).read(static_cast<char*>(data), bytes).gcount() == bytes);
+    };
+    if (!from_file("X2W_TEST_DISPATCH_IN", buffers[0], words * sizeof(UINT)) ||
+        !from_file("X2W_TEST_DISPATCH_FIELDS", fields, sizeof(fields))) return 2;
+    UINT input[words];
+    std::memcpy(input, buffers[0], sizeof(input));
+    if (shared_uav) std::memcpy(buffers[1], input, sizeof(input));
+    const auto word = [](const void* value) { return reinterpret_cast<StreamWord>(value); };
+    void* placed[2]{};
+    UINT descriptors[2][4]{};
+    for (int i = 0; i < 2; ++i) {
+        const UINT64 width = !i && heap_wide ? wide_input_bytes :
+            words * sizeof(UINT) - (i && mode == "dispatch-root-uav-partial-dword" ? 1u : 0u);
+        const D3D12_RESOURCE_DESC desc{D3D12_RESOURCE_DIMENSION_BUFFER, 0, width, 1, 1, 1, DXGI_FORMAT_UNKNOWN, {1, 0},
+            D3D12_TEXTURE_LAYOUT_ROW_MAJOR, i ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS : D3D12_RESOURCE_FLAG_NONE};
+        const auto state = i && mode == "dispatch-output-state" ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS : D3D12_RESOURCE_STATE_COMMON;
+        if (FAILED(static_cast<HRESULT>(invoke(device, 133, word(buffers[i]), word(&desc), state, 0,
+                word(&__uuidof(ID3D12Resource)), word(&placed[i]))))) return 71;
+        const UINT64 address = reinterpret_cast<UINT64>(buffers[mode == "dispatch-same-buffer" ? 1 : i]);
+        const UINT view[4] = {static_cast<UINT>(address), static_cast<UINT>(address >> 32) | fields[i][0] << 16, fields[i][1], fields[i][2]};
+        std::memcpy(descriptors[mode == "dispatch-swapped" ? 1 - i : i], view, sizeof(view));
+    }
+    UINT record_descs[4][4]{};
+    if (heap_waterfall) {
+        for (UINT rec = 0; rec < 4; ++rec) {
+            UINT* const rec_buf = memory + (0x20000 + rec * 0x10000) / sizeof(UINT);
+            for (UINT i = 0; i < words; ++i) rec_buf[i] = 1000u * (rec + 1u) + 17u * i;
+            const D3D12_RESOURCE_DESC rdesc{D3D12_RESOURCE_DIMENSION_BUFFER, 0, words * sizeof(UINT), 1, 1, 1,
+                DXGI_FORMAT_UNKNOWN, {1, 0}, D3D12_TEXTURE_LAYOUT_ROW_MAJOR, D3D12_RESOURCE_FLAG_NONE};
+            void* rec_res = nullptr;
+            if (FAILED(static_cast<HRESULT>(invoke(device, 133, word(rec_buf), word(&rdesc), D3D12_RESOURCE_STATE_COMMON,
+                    0, word(&__uuidof(ID3D12Resource)), word(&rec_res))))) return 71;
+            const UINT64 address = reinterpret_cast<UINT64>(rec_buf);
+            const UINT view[4] = {static_cast<UINT>(address), static_cast<UINT>(address >> 32) | (4u << 16), words, 0};
+            std::memcpy(record_descs[rec], view, sizeof(view));
+        }
+    }
+    UINT64 between = reinterpret_cast<UINT64>(memory) + (long_run ? 0x28000 : 0x8000);
+    using MapPages = BOOL (WINAPI*)(void* const*, ULONG_PTR, const ULONG_PTR*);
+    using FreePages = BOOL (WINAPI*)(ULONG_PTR, ULONG_PTR*);
+    MapPages remap = nullptr;
+    FreePages free_pages = nullptr;
+    void* xmem_page = nullptr;
+    std::array<ULONG_PTR, 2> grants{};
+    if (test_writeback_remap || mapped_leased_address_view) {
+        SetEnvironmentVariableA("X2W_XMEM_PERMISSIVE", "1");
+        auto module = LoadLibraryW(L"xmem.dll");
+        if (!module) return 70;
+        using Reserve = void* (WINAPI*)(void*, SIZE_T, DWORD, ULONGLONG, DWORD);
+        using Allocate = BOOL (WINAPI*)(ULONG_PTR, ULONG_PTR*, ULONG_PTR*);
+        const auto reserve = reinterpret_cast<Reserve>(GetProcAddress(module, "XMemVirtualAlloc"));
+        const auto allocate = reinterpret_cast<Allocate>(GetProcAddress(module, "XMemAllocatePhysicalPages"));
+        remap = reinterpret_cast<MapPages>(GetProcAddress(module, "XMemMapPhysicalPagesScatter"));
+        free_pages = reinterpret_cast<FreePages>(GetProcAddress(module, "XMemFreePhysicalPages"));
+        ULONG_PTR count = mapped_leased_address_view ? 1 : grants.size();
+        if (!reserve || !allocate || !remap || (mapped_leased_address_view && !free_pages) ||
+            !(xmem_page = reserve(nullptr, 65536, 0x20402000, 0x21, PAGE_READWRITE)) ||
+            !allocate(0x280, &count, grants.data()) || count != (mapped_leased_address_view ? 1 : grants.size()) ||
+            !remap(&xmem_page, 1, grants.data())) return 70;
+        // Grant retirement is all-or-nothing; the replacement must be in a separate grant.
+        if (mapped_leased_address_view && (!allocate(0x280, &count, &grants[1]) || count != 1)) return 70;
+        if (test_writeback_remap) between = word(xmem_page) + 0x800; // Force a distinct desktop backing.
+    }
+    auto* const root_uav_decoy = reinterpret_cast<UINT*>(between);
+    if (root_uav) std::fill_n(root_uav_decoy, words, sentinel);
+    void* root_copied_output = nullptr;
+    if (root_uav_copied_live || mode == "dispatch-root-uav-copied" || mode == "dispatch-root-uav-overlap") {
+        const D3D12_RESOURCE_DESC desc{D3D12_RESOURCE_DIMENSION_BUFFER, 0, root_uav_copied_live ? sizeof(input) : 64, 1, 1, 1, DXGI_FORMAT_UNKNOWN,
+            {1, 0}, D3D12_TEXTURE_LAYOUT_ROW_MAJOR, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS};
+        void* other = nullptr;
+        const auto* address = mode == "dispatch-root-uav-overlap" ? buffers[1] + 64 : root_uav_decoy;
+        if (FAILED(static_cast<HRESULT>(invoke(device, 133, word(address), word(&desc), D3D12_RESOURCE_STATE_COMMON, 0,
+                word(&__uuidof(ID3D12Resource)), word(&other))))) return 71;
+        if (root_uav_copied_live) root_copied_output = other;
+    }
+    void* placed2 = nullptr;
+    if (root_srv) {
+        for (UINT i = 0; i < words; ++i) buffer2[i] = 0x3c6ef372u + i * 0x19660du;
+        for (UINT i = 0; i < 64; ++i) {
+            buffers[0][words + i] = 0xdeadbeefu + i;
+            buffer2[words + i] = 0xfeedfaceu + i;
+        }
+        const D3D12_RESOURCE_DESC desc{D3D12_RESOURCE_DIMENSION_BUFFER, 0, words * sizeof(UINT), 1, 1, 1, DXGI_FORMAT_UNKNOWN, {1, 0},
+            D3D12_TEXTURE_LAYOUT_ROW_MAJOR, D3D12_RESOURCE_FLAG_NONE};
+        if (FAILED(static_cast<HRESULT>(invoke(device, 133, word(buffer2), word(&desc), D3D12_RESOURCE_STATE_COMMON, 0,
+                word(&__uuidof(ID3D12Resource)), word(&placed2))))) return 71;
+    }
+    // dispatch-input-snapshot: the input words are written into the memory the third buffer is placed over, so they
+    // exist only in title memory (the desktop copy of a buffer that does not alias holds zeros); dispatch-input-copied
+    // leaves that memory zero.
+    if (mode == "dispatch-input-snapshot" || long_run) std::memcpy(reinterpret_cast<void*>(between), input, sizeof(input));
+    void* copied = nullptr;
+    if (mode == "dispatch-input-copied" || snapshot_input || long_run || gpu_view ||
+        mode == "dispatch-root-srv-copied" || root_srv_copied_live ||
+        mode == "dispatch-output-copied" || mode == "dispatch-input-token-copied") {
+        const auto width = cross_input_copy ? cross_input_bytes + sizeof(UINT) :
+            long_run ? long_records * sizeof(UINT) : (words + (gpu_view ? 1u : 0u)) * sizeof(UINT);
+        const D3D12_RESOURCE_DESC desc{D3D12_RESOURCE_DIMENSION_BUFFER, 0, width, 1, 1, 1, DXGI_FORMAT_UNKNOWN, {1, 0},
+            D3D12_TEXTURE_LAYOUT_ROW_MAJOR};
+        if (FAILED(static_cast<HRESULT>(invoke(device, 133, word(reinterpret_cast<void*>(between)), word(&desc), D3D12_RESOURCE_STATE_COMMON, 0,
+                word(&__uuidof(ID3D12Resource)), word(&copied))))) return 71;
+    }
+    if (mode == "dispatch-input-empty") {
+        const UINT view[4] = {0x32c, 0, 0, 0};
+        std::memcpy(descriptors[0], view, sizeof(view));
+    } else if (mode == "dispatch-input-null" || mode == "dispatch-records32-input-null") {
+        std::memset(descriptors[0], 0, sizeof(descriptors[0]));  // an unbound buffer: all four words zero
+    } else if (mode == "dispatch-input-past") {
+        descriptors[0][2] = words + 4;
+    } else if (mode == "dispatch-input-unplaced" || mode == "dispatch-input-copied" || snapshot_input || long_run) {
+        descriptors[0][0] = static_cast<UINT>(between);
+        const UINT stride = seed_snapshot ? fields[0][0] : 4u;
+        descriptors[0][1] = static_cast<UINT>(between >> 32) | stride << 16;
+    } else if (mode == "dispatch-output-unplaced" || mode == "dispatch-output-copied") {
+        descriptors[1][0] = static_cast<UINT>(between);
+        descriptors[1][1] = static_cast<UINT>(between >> 32) | 4u << 16;
+    } else if (mode == "dispatch-output-unaligned") {
+        descriptors[1][0] += 8;  // still inside the buffer: 318 records
+        descriptors[1][2] = words - 2;
+    } else if (typed_output_offset) {
+        const UINT64 address = reinterpret_cast<UINT64>(buffers[1]) + 8;
+        descriptors[1][0] = static_cast<UINT>(address);
+        descriptors[1][1] = static_cast<UINT>(address >> 32) | fields[1][0] << 16;
+    } else if (input_offset) {
+        const UINT64 address = reinterpret_cast<UINT64>(buffers[0]) + input_offset;
+        descriptors[0][0] = static_cast<UINT>(address);
+        descriptors[0][1] = static_cast<UINT>(address >> 32) | fields[0][0] << 16;
+    }
+    const bool heap_short = mode == "dispatch-heap-waterfall-short";
+    const UINT mapped_slots = mapped_sync && std::getenv("X2W_TEST_RAW_HEAP_BENCH") ?
+        D3D12_MAX_SHADER_VISIBLE_DESCRIPTOR_HEAP_SIZE_TIER_1 : 520u;
+    struct {
+        D3D12_DESCRIPTOR_HEAP_DESC desc;
+        UINT64 backing, bytes;
+    } heap_desc{{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, compact_texture ? compact_texture_slot + 1 :
+                 cross_input_copy ? cross_table_offset / 32 + 1 :
+                 mapped_heap ? mapped_slots : heap_waterfall ? (heap_short ? 3u : 5u) : 4u,
+                 D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE}, 0, 0};
+    if (mapped_sync_external) {
+        heap_desc.bytes = UINT64{mapped_slots} * invoke(device, 15, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        heap_desc.backing = word(VirtualAlloc(nullptr, heap_desc.bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+        if (!heap_desc.backing) return 70;
+    }
+    void *heap = nullptr, *queue = nullptr, *allocator = nullptr, *list = nullptr, *fence = nullptr;
+    // dispatch-sampled-compute records the same calls on a compute list and queue.
+    const D3D12_COMMAND_LIST_TYPE list_type = mode == "dispatch-sampled-compute" ? D3D12_COMMAND_LIST_TYPE_COMPUTE : D3D12_COMMAND_LIST_TYPE_DIRECT;
+    const D3D12_COMMAND_QUEUE_DESC queue_desc{list_type};
+    const UINT list_desc[]{static_cast<UINT>(list_type), 2, 1, 0};
+    if (FAILED(static_cast<HRESULT>(invoke(device, 14, word(&heap_desc), word(&__uuidof(ID3D12DescriptorHeap)), word(&heap)))) ||
+        FAILED(static_cast<HRESULT>(invoke(device, 8, word(&queue_desc), word(&__uuidof(ID3D12CommandQueue)), word(&queue)))) ||
+        FAILED(static_cast<HRESULT>(invoke(device, 9, list_type, word(&__uuidof(ID3D12CommandAllocator)), word(&allocator)))) ||
+        FAILED(static_cast<HRESULT>(invoke(device, 73, word(list_desc), word(allocator), 0, word(&__uuidof(ID3D12GraphicsCommandList)), word(&list)))) ||
+        FAILED(static_cast<HRESULT>(invoke(device, 36, 0, 0, word(&__uuidof(ID3D12Fence)), word(&fence))))) return 72;
+    const StreamWord cpu = invoke(heap, 9), gpu = invoke(heap, 10);
+    if (!cpu || !gpu) return 73;
+    if (mode == "dispatch-indirect-output-alias") {
+        const UINT64 address = reinterpret_cast<UINT64>(memory) + 0x20000;
+        const UINT alias[4] = {static_cast<UINT>(address), static_cast<UINT>(address >> 32) | (4u << 16), 5, 0};
+        std::memcpy(descriptors[1], alias, sizeof(alias));
+    }
+    const bool change_table_root = mode == "dispatch-table-root-changed";
+    const bool change_table_heap = mode == "dispatch-table-heap-changed";
+    StreamWord table_gpu = gpu;
+    if (mode == "dispatch-table-offset") {
+        const UINT increment = static_cast<UINT>(invoke(device, 15, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV));
+        if (increment < sizeof(descriptors[0])) return 73;
+        const StreamWord offset = StreamWord{2} * increment;
+        // The heap starts with the wrong pair, but both records are well-formed. The correct pair starts at index 2.
+        std::memcpy(reinterpret_cast<void*>(cpu), descriptors[1], sizeof(descriptors[1]));
+        std::memcpy(reinterpret_cast<void*>(cpu + sizeof(descriptors[1])), descriptors[0], sizeof(descriptors[0]));
+        std::memcpy(reinterpret_cast<void*>(cpu + offset), descriptors, sizeof(descriptors));
+        table_gpu += offset;
+    } else {
+        std::memcpy(reinterpret_cast<void*>(cpu), descriptors, sizeof(descriptors));
+    }
+    if (mode == "dispatch-scalar-window" || mode == "dispatch-scalar-window-short") {
+        // An unplaced, three-record view at table byte 64. Only this
+        // descriptor names the scalar input; byte 0 still names a decoy.
+        std::memcpy(reinterpret_cast<void*>(between), buffers[0], 48);
+        // Point the placed decoy four words further into the source so that
+        // taking table byte 0 instead of byte 64 produces a distinct value.
+        const UINT64 decoy = reinterpret_cast<UINT64>(buffers[0] + 4);
+        const UINT decoy_view[]{static_cast<UINT>(decoy), static_cast<UINT>(decoy >> 32) | (16u << 16), 3, 0x2403c};
+        std::memcpy(reinterpret_cast<void*>(cpu), decoy_view, sizeof(decoy_view));
+        const UINT window[]{static_cast<UINT>(between), static_cast<UINT>(between >> 32) | (16u << 16),
+                            mode == "dispatch-scalar-window-short" ? 2u : 3u, 0x2403c};
+        std::memcpy(reinterpret_cast<void*>(cpu + 64), window, sizeof(window));
+        std::memcpy(reinterpret_cast<void*>(cpu + 32), descriptors[1], sizeof(descriptors[1]));
+    }
+    // X2W_TEST_RECORDS32=1 moves the output descriptor to byte 32 for programs whose descriptor loads are
+    // split into aligned dwordx4 loads (the D16 sample tests).
+    const char* records32 = std::getenv("X2W_TEST_RECORDS32");
+    if (mode == "dispatch-records32" || mode == "dispatch-root-srv-records32" || root_cbv || native_totals || cross_input_copy ||
+        typed_output_offset || input_offset || shared_uav || mode == "dispatch-srv-token-typed" ||
+        mode == "dispatch-records32-input-null" ||
+        mode.rfind("dispatch-cube", 0) == 0 || mode.rfind("dispatch-texdim-fields", 0) == 0 ||
+        (records32 && std::strcmp(records32, "1") == 0)) {  // output at byte 32, none at byte 16
+        std::memset(reinterpret_cast<void*>(cpu + sizeof(descriptors[0])), 0, sizeof(descriptors[1]));
+        std::memcpy(reinterpret_cast<void*>(cpu + 32), descriptors[1], sizeof(descriptors[1]));
+    }
+    // X2W_TEST_FULL_WAVE=1 dispatches 3x3x1 groups instead of 3x2x2, so a program whose group is a
+    // full 32-thread wave covers the same 288 words without a partial wave under WaveSize(32)
+    // (WARP 1.0.22 partial-wave ballot failure, #3160); every other caller keeps 3x2x2.
+    const char* full_wave_env = std::getenv("X2W_TEST_FULL_WAVE");
+    const bool full_wave = full_wave_env && std::strcmp(full_wave_env, "1") == 0;
+    char input_mapping[16]{};
+    const auto mapping_chars = GetEnvironmentVariableA("X2W_TEST_DISPATCH_INPUT_VIEW", input_mapping, sizeof(input_mapping));
+    if (mode == "dispatch-records32" && mapping_chars && mapping_chars < sizeof(input_mapping)) {
+        if (std::strcmp(input_mapping, "cbv") == 0) {
+            const D3D12_CONSTANT_BUFFER_VIEW_DESC view{word(buffers[0]), D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT};
+            invoke(device, 17, word(&view), cpu);
+        } else {
+            const UINT mapping = std::strcmp(input_mapping, "swapped") == 0
+                ? D3D12_ENCODE_SHADER_4_COMPONENT_MAPPING(1, 0, 2, 3)
+                : D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+            D3D12_SHADER_RESOURCE_VIEW_DESC view{DXGI_FORMAT_R32_UINT, D3D12_SRV_DIMENSION_BUFFER, mapping};
+            view.Buffer.NumElements = fields[0][0] * fields[0][1] / 4;
+            invoke(device, 18, word(placed[0]), word(&view), cpu);
+        }
+    }
+    void* other_heap = nullptr;
+    if (change_table_heap &&
+        (FAILED(static_cast<HRESULT>(invoke(device, 14, word(&heap_desc), word(&__uuidof(ID3D12DescriptorHeap)),
+                 word(&other_heap)))) || !other_heap || other_heap == heap)) return 72;
+    void* copied_token_output = nullptr;
+    if (mode.rfind("dispatch-uav-token-", 0) == 0) {
+        D3D12_UNORDERED_ACCESS_VIEW_DESC view{};
+        view.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
+        view.Format = DXGI_FORMAT_R32_TYPELESS;
+        view.Buffer.FirstElement = 4;
+        view.Buffer.NumElements = words - 8;
+        view.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
+        if (mode == "dispatch-uav-token-structured" || mode == "dispatch-uav-token-copied-mixed-structured") {
+            view.Format = DXGI_FORMAT_UNKNOWN;
+            view.Buffer.StructureByteStride = 8;
+            view.Buffer.FirstElement /= 2;
+            view.Buffer.NumElements /= 2;
+            view.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_NONE;
+        }
+        if (mode == "dispatch-uav-token-typed" || mode == "dispatch-uav-token-copied-mixed-typed") {
+            view.Format = DXGI_FORMAT_R32_UINT;
+            view.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_NONE;
+        }
+        if (!from_file("X2W_TEST_DISPATCH_UAV", &view, sizeof(view))) return 2;
+        void* output = placed[1];
+        if (mode == "dispatch-uav-token-large") {  // a committed buffer 64 KiB over 16 MiB, with no title memory
+            const D3D12_RESOURCE_DESC desc{D3D12_RESOURCE_DIMENSION_BUFFER, 0, (16u << 20) + 0x10000, 1, 1, 1,
+                DXGI_FORMAT_UNKNOWN, {1, 0}, D3D12_TEXTURE_LAYOUT_ROW_MAJOR, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS};
+            if (!(output = make_committed(device, D3D12_HEAP_TYPE_DEFAULT, desc, D3D12_RESOURCE_STATE_COMMON))) return 71;
+        }
+        const bool whole_copy = mode == "dispatch-uav-token-copied-whole";
+        if (mode == "dispatch-uav-token-copied" || whole_copy || mixed_copied_output) {
+            const D3D12_RESOURCE_DESC desc{D3D12_RESOURCE_DIMENSION_BUFFER, 0, words * sizeof(UINT), 1, 1, 1,
+                DXGI_FORMAT_UNKNOWN, {1, 0}, D3D12_TEXTURE_LAYOUT_ROW_MAJOR, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS};
+            if (FAILED(static_cast<HRESULT>(invoke(device, 133, between, word(&desc), D3D12_RESOURCE_STATE_COMMON, 0,
+                    word(&__uuidof(ID3D12Resource)), word(&output))))) return 71;
+            copied_token_output = output;
+            if (whole_copy || mode == "dispatch-uav-token-copied-mixed-whole") {
+                view.Buffer.FirstElement = 0;
+                view.Buffer.NumElements = words;
+            }
+        }
+        // Byte 32 is not a descriptor of the heap on every adapter (WARP): the view is created at byte 64 and its
+        // token copied to byte 32, as a title copies descriptors.
+        invoke(device, 19, word(output), 0, word(&view), cpu + 64);
+        std::memcpy(reinterpret_cast<void*>(cpu + 32), reinterpret_cast<const void*>(cpu + 64), 16);
+        if (mode == "dispatch-uav-token-wrong-slot")
+            reinterpret_cast<UINT*>(cpu + 32)[2] = 18;
+    }
+    if (copied_hardware_output) {
+        const D3D12_RESOURCE_DESC desc{D3D12_RESOURCE_DIMENSION_BUFFER, 0, sizeof(input), 1, 1, 1,
+            DXGI_FORMAT_UNKNOWN, {1, 0}, D3D12_TEXTURE_LAYOUT_ROW_MAJOR, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS};
+        if (FAILED(static_cast<HRESULT>(invoke(device, 133, between, word(&desc), D3D12_RESOURCE_STATE_COMMON, 0,
+                word(&__uuidof(ID3D12Resource)), word(&copied_token_output))))) return 71;
+        const UINT record[4]{static_cast<UINT>(between), static_cast<UINT>(between >> 32) | (4u << 16), words, 0};
+        std::memcpy(reinterpret_cast<void*>(cpu + 32), record, sizeof(record));
+    }
+    if (mode == "dispatch-srv-token-typed") {
+        // dispatch-srv-token-typed: the input descriptor is the token of a typed buffer view (device slot 18) of the
+        // input buffer; for this mode the input's word 3 field is the view's DXGI format, its records field the elements.
+        D3D12_SHADER_RESOURCE_VIEW_DESC view{static_cast<DXGI_FORMAT>(fields[0][2]), D3D12_SRV_DIMENSION_BUFFER,
+                                             D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING};
+        view.Buffer.NumElements = fields[0][1];
+        invoke(device, 18, word(placed[0]), word(&view), cpu);
+    }
+    const bool logical_heap = mode.rfind("dispatch-heap-logical", 0) == 0 || indirect_heap;
+    const bool heap_record = (mode.rfind("dispatch-heap", 0) == 0 || indirect_heap) && !heap_waterfall;
+    void* copied_view = nullptr;
+    UINT* address_view_input = nullptr;
+    if (mapped_heap) {
+        const auto increment = invoke(device, 15, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        D3D12_SHADER_RESOURCE_VIEW_DESC view{DXGI_FORMAT_R32_TYPELESS, D3D12_SRV_DIMENSION_BUFFER,
+                                             D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING};
+        view.Buffer.NumElements = words;
+        view.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
+        if (mode == "dispatch-indirect-heap-mapped-raw-view" || mode == "dispatch-indirect-heap-mapped-swizzled") {
+            descriptors[0][3] = 0x01000000u | (20u << 12) | 0xfacu; // unified R32_UINT with identity DST_SEL
+            if (mode == "dispatch-indirect-heap-mapped-swizzled") descriptors[0][1] |= 0x80000000u;
+            std::memcpy(reinterpret_cast<void*>(cpu + 258 * increment), descriptors[0], sizeof(descriptors[0]));
+        } else if (mapped_copied_view) {
+            const D3D12_RESOURCE_DESC desc{D3D12_RESOURCE_DIMENSION_BUFFER, 0, copied_view_bytes, 1, 1, 1,
+                DXGI_FORMAT_UNKNOWN, {1, 0}, D3D12_TEXTURE_LAYOUT_ROW_MAJOR};
+            if (FAILED(static_cast<HRESULT>(invoke(device, 133, between, word(&desc), D3D12_RESOURCE_STATE_COMMON, 0,
+                    word(&__uuidof(ID3D12Resource)), word(&copied_view))))) return 71;
+            const auto address = between + copied_view_offset;
+            const UINT hardware_view[4]{static_cast<UINT>(address), static_cast<UINT>(address >> 32) | (4u << 16),
+                                        words, 0x01000000u | (20u << 12) | 0xfacu};
+            std::memcpy(reinterpret_cast<void*>(cpu + 258 * increment), hardware_view, sizeof(hardware_view));
+        } else if (mapped_address_view || mapped_leased_address_view) {
+            auto* const title = mapped_leased_address_view ? static_cast<UINT*>(xmem_page) :
+                static_cast<UINT*>(VirtualAlloc(nullptr, address_view_bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+            if (!title) return 70;
+            std::fill_n(title, address_view_bytes / sizeof(UINT), address_guard);
+            address_view_input = title + address_view_offset / sizeof(UINT);
+            const D3D12_RESOURCE_DESC desc{D3D12_RESOURCE_DIMENSION_BUFFER, 0, address_view_bytes, 1, 1, 1,
+                DXGI_FORMAT_UNKNOWN, {1, 0}, D3D12_TEXTURE_LAYOUT_ROW_MAJOR};
+            struct { D3D12_SHADER_RESOURCE_VIEW_DESC view; UINT64 address; } input_view{view, word(title)};
+            if (mapped_address_view) {
+                // Publish the smaller interval before its containing view so slot 70
+                // creates two backing resources. The translated heap visits the larger one first.
+                input_view.view.Buffer.FirstElement = address_view_offset / sizeof(UINT) + 1;
+                input_view.view.Buffer.NumElements = words - 2;
+                invoke(device, 70, word(&desc), word(&input_view), cpu + 261 * increment);
+            }
+            input_view.view.Buffer.FirstElement = address_view_offset / sizeof(UINT);
+            input_view.view.Buffer.NumElements = words;
+            invoke(device, 70, word(&desc), word(&input_view), cpu + 258 * increment);
+            const auto* wide_token = reinterpret_cast<const UINT*>(cpu + 258 * increment);
+            if (wide_token[0] != 0x56573258u) return 82;
+            const auto distinct_view = [wide_token](const UINT* narrow) {
+                return narrow[0] == wide_token[0] && std::memcmp(narrow, wide_token, 8 * sizeof(UINT)) != 0;
+            };
+            if (mapped_leased_address_view) {
+                input_view.view.Buffer.FirstElement += 4;
+                input_view.view.Buffer.NumElements -= 8;
+                invoke(device, 70, word(&desc), word(&input_view), cpu + 260 * increment);
+                const auto* narrow = reinterpret_cast<const UINT*>(cpu + 260 * increment);
+                if (!distinct_view(narrow)) return 82;
+                for (UINT slot = 261; slot < 516; ++slot)
+                    std::memcpy(reinterpret_cast<void*>(cpu + slot * increment), narrow, increment);
+            }
+            if (mapped_address_view) {
+                const auto* narrow_token = reinterpret_cast<const UINT*>(cpu + 261 * increment);
+                if (!distinct_view(narrow_token)) return 82;
+                // Many logical slots may select exactly the same non-leased window.
+                for (UINT slot = 262; slot < 516; ++slot)
+                    std::memcpy(reinterpret_cast<void*>(cpu + slot * increment), wide_token, increment);
+                auto* const stale = VirtualAlloc(nullptr, address_view_bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+                if (!stale) return 70;
+                input_view.address = word(stale);
+                invoke(device, 70, word(&desc), word(&input_view), cpu + 260 * increment);
+                if (*reinterpret_cast<const UINT*>(cpu + 260 * increment) != 0x56573258u) return 82;
+                // The search may inspect this unused token while preparing slot 258.
+                // Its guest allocation is no longer readable by the first recording.
+                DWORD prior_access = 0;
+                if (!VirtualProtect(stale, address_view_bytes, PAGE_NOACCESS, &prior_access)) return 70;
+            }
+        } else if (!mapped_exact_view && !mapped_adopted_view) {
+            invoke(device, 18, word(placed[0]), word(&view), cpu + 258 * increment);
+        }
+        invoke(device, 18, word(placed[1]), word(&view), cpu + 259 * increment);
+        if (mapped_typed_output) {
+            D3D12_UNORDERED_ACCESS_VIEW_DESC uav{mapped_wide_output ? DXGI_FORMAT_R32G32B32A32_UINT : DXGI_FORMAT_R32_UINT,
+                                                D3D12_UAV_DIMENSION_BUFFER};
+            uav.Buffer.NumElements = mapped_wide_output ? words / 4 : words;
+            invoke(device, 19, word(placed[1]), 0, word(&uav), cpu + increment);
+            if (increment != 32)
+                std::memmove(reinterpret_cast<void*>(cpu + 32), reinterpret_cast<const void*>(cpu + increment), 32);
+        } else {
+            std::memcpy(reinterpret_cast<void*>(cpu + 32), descriptors[1], sizeof(descriptors[1]));
+        }
+    } else if (logical_heap) {
+        const auto increment = invoke(device, 15, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        std::memcpy(reinterpret_cast<void*>(cpu), descriptors[1], sizeof(descriptors[1]));
+        std::memcpy(reinterpret_cast<void*>(cpu + 32), descriptors[1], sizeof(descriptors[1]));
+        std::memcpy(reinterpret_cast<void*>(cpu + 2 * increment), descriptors[0], sizeof(descriptors[0]));
+    } else if (heap_record)
+        for (const UINT at : {0u, 32u, 64u})
+            std::memcpy(reinterpret_cast<void*>(cpu + at), descriptors[at != 64], sizeof(descriptors[0]));
+    if (heap_waterfall) {
+        if (heap_short) {
+            std::memcpy(reinterpret_cast<void*>(cpu + 32), record_descs[1], sizeof(record_descs[1]));
+            std::memcpy(reinterpret_cast<void*>(cpu + 64), record_descs[2], sizeof(record_descs[2]));
+        } else {
+            for (UINT rec = 0; rec < 4; ++rec)
+                std::memcpy(reinterpret_cast<void*>(cpu + rec * 32u), record_descs[rec], sizeof(record_descs[rec]));
+            std::memcpy(reinterpret_cast<void*>(cpu + 128), descriptors, sizeof(descriptors));
+        }
+    }
+    const bool heap_word = mode.rfind("dispatch-heap-word", 0) == 0 || mapped_heap;
+    UINT active_lanes = 4u;
+    if (heap_waterfall) {
+        char buf[32];
+        const DWORD len = GetEnvironmentVariableA("X2W_TEST_DISPATCH_ACTIVE", buf, sizeof(buf));
+        if (len && len < sizeof(buf)) active_lanes = static_cast<UINT>(std::strtoul(buf, nullptr, 10));
+    }
+    const bool heap_outside = mode == "dispatch-heap-outside" || mode == "dispatch-heap-logical-outside";
+    const UINT constants[3] = {heap_waterfall ? active_lanes : 0x01234567u, 0x9e3779b9u,
+                               heap_outside ? 0x07ffffffu : heap_word ? 1u : 2u};
+    const UINT graphics[2] = {0xdeadbeef, 0xfeedface};
+    const auto bind = [&] {
+        invoke(list, 32, 1, word(&heap));
+        invoke(list, 25, word(slot67_pipeline));
+        invoke(list, 33, word(mode == "dispatch-wrong-root" ? slot67_other_root : slot67_root));
+    };
+    if (FAILED(static_cast<HRESULT>(invoke(list, 139, word(allocator))))) return 74;
+    if (mixed_copied_output) std::fill_n(reinterpret_cast<UINT*>(between), words, sentinel);
+    void* writeback_gate = nullptr;
+    if (test_writeback &&
+        FAILED(static_cast<HRESULT>(invoke(device, 36, 0, 0, word(&__uuidof(ID3D12Fence)), word(&writeback_gate)))))
+        return 72;
+    const auto submit = [&](UINT64 value, bool close = true, void* second_list = nullptr) -> int {
+        if (close && FAILED(static_cast<HRESULT>(invoke(list, 9)))) return 75;
+        const bool hold = writeback_gate && value == 1;
+        if (hold && FAILED(static_cast<HRESULT>(invoke(queue, 17, word(writeback_gate), 1)))) return 76;
+        void* const lists[]{list, second_list};
+        invoke(queue, 10, second_list ? 2 : 1, word(lists));
+        if (hold) {
+            const bool still_pending = root_uav_decoy[5] == sentinel;
+            const bool moved = !test_writeback_remap || remap(&xmem_page, 1, &grants[1]);
+            if (test_writeback_remap && moved) std::fill_n(root_uav_decoy, words, sentinel);
+            if (!test_writeback_remap)
+                InterlockedExchange(reinterpret_cast<volatile LONG*>(root_uav_decoy + 4), static_cast<LONG>(cpu_override));
+            if (FAILED(static_cast<HRESULT>(invoke(writeback_gate, 10, 1)))) return 76;
+            if (!still_pending || !moved) return 79;
+        }
+        if (FAILED(static_cast<HRESULT>(invoke(queue, 14, word(fence), value)))) return 76;
+        // Render mode publishes the guest fence value after desktop queue completion.
+        const ULONGLONG deadline = GetTickCount64() + 10000;
+        for (;;) {
+            const auto completed = invoke(fence, 8);
+            const HRESULT removed = static_cast<HRESULT>(invoke(device, 37));
+            if (completed == ~UINT64{0} || FAILED(removed)) {
+                std::fprintf(stderr, "slot 67 Dispatch fence: device removed (0x%08lx)\n", static_cast<unsigned long>(removed));
+                return 78;
+            }
+            if (completed == value) break;
+            if (GetTickCount64() >= deadline) {
+                std::fputs("slot 67 Dispatch fence: timed out\n", stderr);
+                return 78;
+            }
+            Sleep(1);
+        }
+        return 0;
+    };
+    Slot67Indirect record;
+    if (indirect) record.prepare(adapter, device, list, root_srv_indirect ? buffer2 + 0x10000 / sizeof(UINT) : buffer2, groups, write_zero,
+                                 pixel ? queue : nullptr, pixel ? placed[1] : nullptr);
+    if (heap_shared_argument) {
+        const auto stride = invoke(device, 15, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        const UINT64 address = reinterpret_cast<UINT64>(buffer2);
+        const UINT view[]{static_cast<UINT>(address), static_cast<UINT>(address >> 32), 28, 0};
+        std::memcpy(reinterpret_cast<void*>(cpu + 2 * stride), view, sizeof(view));
+    }
+    if (pixel) {
+        if (const int rc = submit(1)) return rc;
+        std::printf("guest queue=%p writer fence=1 completed\n", queue);
+        if (!record.check_record(groups, write_zero)) return 80;
+        if (FAILED(static_cast<HRESULT>(invoke(list, 139, word(allocator))))) return 74;
+    }
+    bind();
+    if (mode.rfind("dispatch-sampled", 0) == 0 || indirect_sampled ||
+        mode == "dispatch-input-token" || mode == "dispatch-output-texture-token") {
+        const bool depth = mode == "dispatch-sampled-depth";
+        const UINT width = depth || mode == "dispatch-sampled-2x1" ? 2 : 1;
+        const DXGI_FORMAT format = depth ? DXGI_FORMAT_R32_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM;
+        const D3D12_RESOURCE_DESC texture_desc{D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, width, 1, 1, 1, format, {1, 0}};
+        const D3D12_RESOURCE_DESC upload_desc{D3D12_RESOURCE_DIMENSION_BUFFER, 0, 256, 1, 1, 1, DXGI_FORMAT_UNKNOWN, {1, 0},
+            D3D12_TEXTURE_LAYOUT_ROW_MAJOR};
+        void* const texture = make_committed(device, D3D12_HEAP_TYPE_DEFAULT, texture_desc, D3D12_RESOURCE_STATE_COMMON);
+        void* const upload = make_committed(device, D3D12_HEAP_TYPE_UPLOAD, upload_desc, D3D12_RESOURCE_STATE_GENERIC_READ);
+        void* texel = nullptr;
+        if (!texture || !upload || FAILED(static_cast<HRESULT>(invoke(upload, 8, 0, 0, word(&texel)))) || !texel) return 80;
+        // The program reads red: 1.0f. The 2x1 texture's left texel has red 0, so only a linear filter that wraps
+        // reads 0.5 at the left edge (point or clamp read 0).
+        unsigned char rgba[8] = {255, 64, 128, 32, 255, 64, 128, 32};
+        if (width == 2) rgba[0] = 0;
+        const float depths[2] = {1.0f, 2.5f};
+        std::memcpy(texel, depth ? static_cast<const void*>(depths) : rgba, sizeof(rgba));
+        invoke(upload, 9, 0, 0);
+        D3D12_TEXTURE_COPY_LOCATION image{static_cast<ID3D12Resource*>(texture), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+        D3D12_TEXTURE_COPY_LOCATION source{static_cast<ID3D12Resource*>(upload), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
+        source.PlacedFootprint = {0, {format, width, 1, 1, 256}};
+        invoke(list, 16, word(&image), 0, 0, 0, word(&source), 0);
+        D3D12_SHADER_RESOURCE_VIEW_DESC view{format, D3D12_SRV_DIMENSION_TEXTURE2D, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING};
+        view.Texture2D.MipLevels = 1;
+        const bool unbound = mode == "dispatch-sampled-unbound" || mode == "dispatch-indirect-sampled-unbound";
+        if (compact_texture) {
+            const auto increment = invoke(device, 15, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+            if (increment < 32) return 73;
+            const auto handle = cpu + compact_texture_slot * increment;
+            if (mode == "dispatch-sampled-compact-wrong-kind") {
+                D3D12_UNORDERED_ACCESS_VIEW_DESC uav{DXGI_FORMAT_R32_TYPELESS, D3D12_UAV_DIMENSION_BUFFER};
+                uav.Buffer.NumElements = words;
+                uav.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
+                invoke(device, 19, word(placed[1]), 0, word(&uav), handle);
+            } else {
+                invoke(device, 18, word(texture), word(&view), handle);
+            }
+            if (*reinterpret_cast<const UINT*>(handle) != 0x56573258u) return 82;
+            const UINT reference[8]{compact_texture_slot + (mode == "dispatch-sampled-compact-outside")};
+            std::memcpy(reinterpret_cast<void*>(cpu + 64), reference, sizeof(reference));
+        } else if (!unbound) {
+            invoke(device, 18, word(texture), word(&view), cpu + (mode == "dispatch-input-token" ? 0 : 64));
+        }
+        // Byte 16 is not a descriptor of the heap: the token's words are copied there, as a title copies descriptors.
+        if (mode == "dispatch-output-texture-token") std::memcpy(reinterpret_cast<void*>(cpu + 16), reinterpret_cast<const void*>(cpu + 64), 16);
+    }
+    if (mode.rfind("dispatch-texdim-fields", 0) == 0) {
+        // dispatch-texdim-fields[-undescribed]: records of 32 bytes (the output at byte 32, as dispatch-records32); the sampled
+        // input is a committed R32_FLOAT 2D texture of 8x4 texels with three mips (8x4, 4x2, 2x1), each uploaded by its own
+        // copy, texel (x, y) of mip m holding 100 m + x + y width_m. Its SRV at table byte 64 is a TEXTURE2D view of mip 1 with
+        // MipLevels 2, so the view's texel (1, 1) is 100 + 1 + 1 * 4 = 105. -undescribed creates the view without a description
+        // (the view then starts at mip 0, where texel (1, 1) is 9).
+        const std::string control = mode.substr(22);
+        if (!control.empty() && control != "-undescribed") return 2;
+        constexpr DXGI_FORMAT format = DXGI_FORMAT_R32_FLOAT;
+        constexpr UINT mips = 3, pitch = D3D12_TEXTURE_DATA_PITCH_ALIGNMENT, mip_bytes = pitch * 4;
+        const D3D12_RESOURCE_DESC texture_desc{D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, 8, 4, 1, mips, format, {1, 0}};
+        const D3D12_RESOURCE_DESC upload_desc{D3D12_RESOURCE_DIMENSION_BUFFER, 0, 8192, 1, 1, 1, DXGI_FORMAT_UNKNOWN, {1, 0},
+            D3D12_TEXTURE_LAYOUT_ROW_MAJOR};
+        void* const texture = make_committed(device, D3D12_HEAP_TYPE_DEFAULT, texture_desc, D3D12_RESOURCE_STATE_COMMON);
+        void* const upload = make_committed(device, D3D12_HEAP_TYPE_UPLOAD, upload_desc, D3D12_RESOURCE_STATE_GENERIC_READ);
+        void* texel = nullptr;
+        if (!texture || !upload || FAILED(static_cast<HRESULT>(invoke(upload, 8, 0, 0, word(&texel)))) || !texel) return 80;
+        std::memset(texel, 0, 8192);
+        for (UINT mip = 0; mip < mips; ++mip)
+            for (UINT y = 0; y < (4u >> mip > 1 ? 4u >> mip : 1u); ++y)
+                for (UINT x = 0; x < (8u >> mip); ++x) {
+                    const float value = static_cast<float>(100 * mip + x + y * (8u >> mip));
+                    std::memcpy(static_cast<char*>(texel) + mip * mip_bytes + y * pitch + x * 4, &value, sizeof(value));
+                }
+        invoke(upload, 9, 0, 0);
+        for (UINT mip = 0; mip < mips; ++mip) {
+            D3D12_TEXTURE_COPY_LOCATION image{static_cast<ID3D12Resource*>(texture), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+            image.SubresourceIndex = mip;
+            D3D12_TEXTURE_COPY_LOCATION source{static_cast<ID3D12Resource*>(upload), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
+            source.PlacedFootprint = {UINT64{mip} * mip_bytes, {format, 8u >> mip, 4u >> mip > 1 ? 4u >> mip : 1u, 1, pitch}};
+            invoke(list, 16, word(&image), 0, 0, 0, word(&source), 0);
+        }
+        D3D12_SHADER_RESOURCE_VIEW_DESC view{format, D3D12_SRV_DIMENSION_TEXTURE2D, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING};
+        view.Texture2D.MostDetailedMip = 1;
+        view.Texture2D.MipLevels = 2;
+        invoke(device, 18, word(texture), control == "-undescribed" ? 0 : word(&view), cpu + 64);
+    }
+    if (mode.rfind("dispatch-texdim-", 0) == 0 && mode.rfind("dispatch-texdim-fields", 0) != 0) {
+        // dispatch-texdim-<1d|2da|3d>[-mismatch|-undescribed|-clamped]: the sampled input is a described R32_FLOAT texture
+        // of that dimension in the SRV at table byte 64, texel (x + y * 4 + slice * 16) holding 0.25 * (index + 1):
+        // 1d is 8 texels wide, 2da is 4x4 with six slices (the view starts at slice 1 and spans four), 3d is 4x4x4.
+        // Each subresource is uploaded by its own copy. -mismatch views a plain 2D texture instead (a view dimension
+        // that is not the manifest's), -undescribed creates the view without a description, -clamped sets
+        // ResourceMinLODClamp 1.0 (a valid desktop view that is not a view of the texels as stored; a view outside the
+        // texture would remove the device when it is created).
+        const std::string rest = mode.substr(16);
+        const std::string kind = rest.substr(0, rest.find('-'));
+        const std::string control = rest.find('-') == std::string::npos ? "" : rest.substr(rest.find('-') + 1);
+        const bool one = kind == "1d", array = kind == "2da", volume = kind == "3d";
+        if (!one && !array && !volume) return 2;
+        const bool plain = control == "mismatch";
+        constexpr DXGI_FORMAT format = DXGI_FORMAT_R32_FLOAT;
+        const UINT width = one && !plain ? 8 : 4, height = one && !plain ? 1 : 4;
+        const UINT depth = plain || one ? 1 : array ? 6 : 4;
+        const D3D12_RESOURCE_DIMENSION dimension = plain || array ? D3D12_RESOURCE_DIMENSION_TEXTURE2D :
+            one ? D3D12_RESOURCE_DIMENSION_TEXTURE1D : D3D12_RESOURCE_DIMENSION_TEXTURE3D;
+        const D3D12_RESOURCE_DESC texture_desc{dimension, 0, width, height, static_cast<UINT16>(depth), 1, format, {1, 0}};
+        constexpr UINT pitch = D3D12_TEXTURE_DATA_PITCH_ALIGNMENT, slice_bytes = pitch * 4;
+        const D3D12_RESOURCE_DESC upload_desc{D3D12_RESOURCE_DIMENSION_BUFFER, 0, 8192, 1, 1, 1, DXGI_FORMAT_UNKNOWN, {1, 0},
+            D3D12_TEXTURE_LAYOUT_ROW_MAJOR};
+        void* const texture = make_committed(device, D3D12_HEAP_TYPE_DEFAULT, texture_desc, D3D12_RESOURCE_STATE_COMMON);
+        void* const upload = make_committed(device, D3D12_HEAP_TYPE_UPLOAD, upload_desc, D3D12_RESOURCE_STATE_GENERIC_READ);
+        void* texel = nullptr;
+        if (!texture || !upload || FAILED(static_cast<HRESULT>(invoke(upload, 8, 0, 0, word(&texel)))) || !texel) return 80;
+        std::memset(texel, 0, 8192);
+        for (UINT z = 0; z < depth; ++z)
+            for (UINT y = 0; y < height; ++y)
+                for (UINT x = 0; x < width; ++x) {
+                    const float value = 0.25f * static_cast<float>(x + y * 4 + z * 16 + 1);
+                    std::memcpy(static_cast<char*>(texel) + z * slice_bytes + y * pitch + x * 4, &value, sizeof(value));
+                }
+        invoke(upload, 9, 0, 0);
+        // A 3D texture is one subresource whose footprint spans its depth; a 2D one has a subresource per slice.
+        const UINT copies = volume ? 1 : depth;
+        for (UINT i = 0; i < copies; ++i) {
+            D3D12_TEXTURE_COPY_LOCATION image{static_cast<ID3D12Resource*>(texture), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+            image.SubresourceIndex = i;
+            D3D12_TEXTURE_COPY_LOCATION source{static_cast<ID3D12Resource*>(upload), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
+            source.PlacedFootprint = {UINT64{i} * slice_bytes, {format, width, height, volume ? depth : 1, pitch}};
+            invoke(list, 16, word(&image), 0, 0, 0, word(&source), 0);
+        }
+        D3D12_SHADER_RESOURCE_VIEW_DESC view{format, D3D12_SRV_DIMENSION_TEXTURE2D, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING};
+        const float clamp = control == "clamped" ? 1.0f : 0.0f;
+        if (plain) view.Texture2D.MipLevels = 1;
+        else if (one) {
+            view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE1D;
+            view.Texture1D = {0, 1, clamp};
+        } else if (array) {
+            view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+            view.Texture2DArray = {0, 1, 1, 4, 0, clamp};
+        } else {
+            view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE3D;
+            view.Texture3D = {0, 1, clamp};
+        }
+        invoke(device, 18, word(texture), control == "undescribed" ? 0 : word(&view), cpu + 64);
+    }
+    if (mode.rfind("dispatch-cube", 0) == 0) {
+        // dispatch-cube[-array|-undescribed|-twelve]: records of 32 bytes (the output at byte 32, as dispatch-records32); the
+        // sampled input is a described R32_FLOAT cube texture in the SRV at table byte 64: 2x2 texels, six slices (the cube faces, +X -X +Y -Y +Z -Z), texel (x + 2 y) of slice f holding
+        // 100 + 4 f + x + 2 y. Each slice is uploaded by its own copy. The view is a TEXTURECUBE of mip 0. -array views the
+        // same six slices as a TEXTURE2DARRAY, -undescribed creates the view without a description, -twelve makes the
+        // texture twelve slices deep (slices 6 to 11 hold 100 + 4 slice + x + 2 y too) under a TEXTURECUBE view.
+        const std::string control = mode.substr(13);
+        if (!control.empty() && control != "-array" && control != "-undescribed" && control != "-twelve") return 2;
+        constexpr DXGI_FORMAT format = DXGI_FORMAT_R32_FLOAT;
+        const UINT slices = control == "-twelve" ? 12 : 6;
+        const D3D12_RESOURCE_DESC texture_desc{D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, 2, 2, static_cast<UINT16>(slices), 1, format, {1, 0}};
+        constexpr UINT pitch = D3D12_TEXTURE_DATA_PITCH_ALIGNMENT, slice_bytes = D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT;
+        const D3D12_RESOURCE_DESC upload_desc{D3D12_RESOURCE_DIMENSION_BUFFER, 0, 8192, 1, 1, 1, DXGI_FORMAT_UNKNOWN, {1, 0},
+            D3D12_TEXTURE_LAYOUT_ROW_MAJOR};
+        void* const texture = make_committed(device, D3D12_HEAP_TYPE_DEFAULT, texture_desc, D3D12_RESOURCE_STATE_COMMON);
+        void* const upload = make_committed(device, D3D12_HEAP_TYPE_UPLOAD, upload_desc, D3D12_RESOURCE_STATE_GENERIC_READ);
+        void* texel = nullptr;
+        if (!texture || !upload || FAILED(static_cast<HRESULT>(invoke(upload, 8, 0, 0, word(&texel)))) || !texel) return 80;
+        std::memset(texel, 0, 8192);
+        for (UINT slice = 0; slice < slices; ++slice)
+            for (UINT y = 0; y < 2; ++y)
+                for (UINT x = 0; x < 2; ++x) {
+                    const float value = static_cast<float>(100 + 4 * slice + x + 2 * y);
+                    std::memcpy(static_cast<char*>(texel) + slice * slice_bytes + y * pitch + x * 4, &value, sizeof(value));
+                }
+        invoke(upload, 9, 0, 0);
+        for (UINT slice = 0; slice < slices; ++slice) {
+            D3D12_TEXTURE_COPY_LOCATION image{static_cast<ID3D12Resource*>(texture), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+            image.SubresourceIndex = slice;
+            D3D12_TEXTURE_COPY_LOCATION source{static_cast<ID3D12Resource*>(upload), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
+            source.PlacedFootprint = {UINT64{slice} * slice_bytes, {format, 2, 2, 1, pitch}};
+            invoke(list, 16, word(&image), 0, 0, 0, word(&source), 0);
+        }
+        D3D12_SHADER_RESOURCE_VIEW_DESC view{format, D3D12_SRV_DIMENSION_TEXTURECUBE, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING};
+        if (control == "-array") {
+            view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+            view.Texture2DArray = {0, 1, 0, 6, 0, 0.0f};
+        } else {
+            view.TextureCube = {0, 1, 0.0f};
+        }
+        invoke(device, 18, word(texture), control == "-undescribed" ? 0 : word(&view), cpu + 64);
+    }
+    if (mode == "dispatch-input-committed-token") {
+        // The input is a raw buffer view (device slot 18) of a committed buffer: it has title memory but no placement.
+        const D3D12_RESOURCE_DESC desc{D3D12_RESOURCE_DIMENSION_BUFFER, 0, words * sizeof(UINT), 1, 1, 1, DXGI_FORMAT_UNKNOWN,
+            {1, 0}, D3D12_TEXTURE_LAYOUT_ROW_MAJOR};
+        committed_title_memory = true;
+        void* const committed = make_committed(device, D3D12_HEAP_TYPE_DEFAULT, desc, D3D12_RESOURCE_STATE_COMMON);
+        committed_title_memory = false;
+        if (!committed) return 80;
+        D3D12_SHADER_RESOURCE_VIEW_DESC view{DXGI_FORMAT_R32_TYPELESS, D3D12_SRV_DIMENSION_BUFFER,
+            D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING};
+        view.Buffer = {0, words, 0, D3D12_BUFFER_SRV_FLAG_RAW};
+        invoke(device, 18, word(committed), word(&view), cpu);
+        std::memcpy(reinterpret_cast<void*>(cpu + sizeof(descriptors[0])), descriptors[1], sizeof(descriptors[1]));
+    }
+    const bool adjacent_view = mode == "dispatch-input-memory-view-adjacent";
+    if (mode == "dispatch-input-memory-view" || adjacent_view) {
+        // The adjacent view is disjoint from the placed buffer at the start
+        // of its 64 KiB page. The input words are written after publication.
+        auto* const unplaced = adjacent_view ? memory + 0x4000 / sizeof(UINT) :
+            static_cast<UINT*>(VirtualAlloc(nullptr, 0x10000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+        if (!unplaced) return 70;
+        const UINT first = adjacent_view ? 1 : 4;
+        const D3D12_RESOURCE_DESC desc{D3D12_RESOURCE_DIMENSION_BUFFER, 0, 0x10000, 1, 1, 1, DXGI_FORMAT_UNKNOWN, {1, 0},
+            D3D12_TEXTURE_LAYOUT_ROW_MAJOR};
+        struct {
+            D3D12_SHADER_RESOURCE_VIEW_DESC view;
+            UINT64 address;
+        } input{{DXGI_FORMAT_UNKNOWN, D3D12_SRV_DIMENSION_BUFFER, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING},
+                reinterpret_cast<UINT64>(unplaced)};
+        input.view.Buffer = {first, words, sizeof(UINT), D3D12_BUFFER_SRV_FLAG_NONE};
+        invoke(device, 70, word(&desc), word(&input), cpu);
+        // The token is wider than a table descriptor: the output descriptor after it is written again.
+        std::memcpy(reinterpret_cast<void*>(cpu + sizeof(descriptors[0])), descriptors[1], sizeof(descriptors[1]));
+        std::memcpy(unplaced + first, buffers[0], words * sizeof(UINT));
+    }
+    const auto restore_output_descriptor = [&] {
+        std::memcpy(reinterpret_cast<void*>(cpu + sizeof(descriptors[0])), descriptors[1], sizeof(descriptors[1]));
+    };
+    if (gpu_view) {
+        // The console view begins four bytes into a copied placement.
+        const UINT view_words = cross_input_copy ? cross_input_words : words;
+        const D3D12_RESOURCE_DESC desc{D3D12_RESOURCE_DIMENSION_BUFFER, 0, view_words * sizeof(UINT), 1, 1, 1,
+                                     DXGI_FORMAT_UNKNOWN, {1, 0}, D3D12_TEXTURE_LAYOUT_ROW_MAJOR};
+        struct { D3D12_SHADER_RESOURCE_VIEW_DESC view; UINT64 address; } input_view{
+            {DXGI_FORMAT_R32_TYPELESS, D3D12_SRV_DIMENSION_BUFFER, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING},
+            between + sizeof(UINT)};
+        input_view.view.Buffer = {0, view_words, 0, D3D12_BUFFER_SRV_FLAG_RAW};
+        if (cross_input_copy) {
+            const auto increment = invoke(device, 15, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+            if (increment < 32) return 73;
+            const auto handle = cpu + (cross_table_offset / 32) * increment;
+            invoke(device, 70, word(&desc), word(&input_view), handle);
+            if (handle != cpu + cross_table_offset)
+                std::memmove(reinterpret_cast<void*>(cpu + cross_table_offset), reinterpret_cast<const void*>(handle),
+                             sizeof(descriptors[0]));
+        } else if (mapped_exact_view) {
+            const auto increment = invoke(device, 15, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+            invoke(device, 70, word(&desc), word(&input_view), cpu + 258 * increment);
+            if (mapped_over_copy_budget) {
+                // The shader never selects these views. Staging them individually consumed more than the
+                // list's 16 MiB scratch budget and refused the dispatch before it reached the selected view.
+                constexpr UINT bytes = 8u << 20;
+                constexpr UINT large_view = (16u << 20) + 4;
+                const auto backing = VirtualAlloc(nullptr, large_view + 16, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+                if (!backing) return 70;
+                auto backing_desc = desc;
+                backing_desc.Width = large_view + 16;
+                void* resource = nullptr;
+                if (FAILED(static_cast<HRESULT>(invoke(device, 133, word(backing), word(&backing_desc),
+                        D3D12_RESOURCE_STATE_COMMON, 0, word(&__uuidof(ID3D12Resource)), word(&resource))))) return 71;
+                auto decoy_desc = desc;
+                decoy_desc.Width = bytes;
+                input_view.view.Buffer.NumElements = bytes / sizeof(UINT);
+                for (UINT i = 1; i <= 3; ++i) {
+                    input_view.address = word(backing) + i * sizeof(UINT);
+                    invoke(device, 70, word(&decoy_desc), word(&input_view), cpu + (249 + i) * increment);
+                }
+                decoy_desc.Width = large_view;
+                input_view.view.Buffer.NumElements = large_view / sizeof(UINT);
+                invoke(device, 70, word(&decoy_desc), word(&input_view), cpu + 253 * increment);
+                invoke(device, 70, word(&decoy_desc), word(&input_view), cpu + 254 * increment);
+            }
+        } else {
+            invoke(device, 70, word(&desc), word(&input_view), cpu);
+            restore_output_descriptor();
+        }
+    }
+    if (mode == "dispatch-input-token-past") {
+        // Slot 18 would ask the desktop to create this view, and a range past the buffer removes the device.
+        // The description is recorded instead. A placed buffer refuses that range before the desktop width is
+        // checked, so the buffer is committed on a custom heap and has no placed address.
+        D3D12_HEAP_PROPERTIES heap{};
+        heap.Type = D3D12_HEAP_TYPE_CUSTOM;
+        heap.CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_WRITE_BACK;
+        heap.MemoryPoolPreference = D3D12_MEMORY_POOL_L0;
+        heap.CreationNodeMask = 1;
+        heap.VisibleNodeMask = 1;
+        const D3D12_RESOURCE_DESC desc{D3D12_RESOURCE_DIMENSION_BUFFER, 0, words * sizeof(UINT), 1, 1, 1, DXGI_FORMAT_UNKNOWN,
+            {1, 0}, D3D12_TEXTURE_LAYOUT_ROW_MAJOR};
+        using Create = HRESULT(WINAPI*)(void*, const D3D12_HEAP_PROPERTIES*, UINT, const D3D12_RESOURCE_DESC*, UINT,
+                                        const void*, void*, UINT, const void*, const GUID*, void**);
+        void* resource = nullptr;
+        if (FAILED(reinterpret_cast<Create>((*static_cast<void***>(device))[127])(
+                device, &heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, nullptr, 0, nullptr,
+                &__uuidof(ID3D12Resource), &resource)) || !resource)
+            return 71;
+        D3D12_SHADER_RESOURCE_VIEW_DESC view{};
+        view.Format = DXGI_FORMAT_R32_UINT;
+        view.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+        view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        view.Buffer.NumElements = words + 4;
+        if (!x2w_d3d12_record_uncreated_buffer_srv(resource, &view, sizeof(view), cpu)) return 82;
+        constexpr UINT token_magic = 0x56573258;  // "X2WV"
+        if (*reinterpret_cast<const UINT*>(cpu) != token_magic) return 82;
+        restore_output_descriptor();
+    }
+    if (mode == "dispatch-input-token-typed" || mode == "dispatch-input-token-raw" ||
+        mode == "dispatch-input-token-copied") {
+        D3D12_SHADER_RESOURCE_VIEW_DESC view{};
+        view.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+        view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        view.Buffer.FirstElement = 0;
+        view.Buffer.NumElements = words;
+        if (mode == "dispatch-input-token-raw") {
+            view.Format = DXGI_FORMAT_R32_TYPELESS;
+            view.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
+        } else {
+            view.Format = DXGI_FORMAT_R32_UINT;
+        }
+        void* const resource = mode == "dispatch-input-token-copied" ? copied : placed[0];
+        if (!resource) return 71;
+        invoke(device, 18, word(resource), word(&view), cpu);
+        restore_output_descriptor();
+    }
+    if (mode == "dispatch-input-token-unknown") {
+        constexpr UINT token_magic = 0x56573258;  // "X2WV"
+        const UINT token[4] = {token_magic, 0x00ffffffu, 18, 0};
+        std::memcpy(reinterpret_cast<void*>(cpu), token, sizeof(token));
+    }
+    if (mode == "dispatch-input-token-uav") {
+        D3D12_UNORDERED_ACCESS_VIEW_DESC view{};
+        view.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
+        view.Format = DXGI_FORMAT_R32_TYPELESS;
+        view.Buffer.NumElements = words;
+        view.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
+        invoke(device, 19, word(placed[1]), 0, word(&view), cpu);
+        restore_output_descriptor();
+    }
+    if (mode == "dispatch-input-token-sampler") {
+        // Slot 22 writes a sampler descriptor. The compute table is a CBV/SRV/UAV heap, and a sampler
+        // descriptor there faults in the desktop runtime, so the sampler is created in a one-entry sampler
+        // heap whose title memory receives the token. Those 16 bytes then replace the input descriptor.
+        constexpr UINT sampler_stride = 16;
+        auto* const backing = static_cast<unsigned char*>(VirtualAlloc(nullptr, sampler_stride, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+        if (!backing) return 70;
+        const struct {
+            D3D12_DESCRIPTOR_HEAP_DESC desc;
+            UINT64 address, bytes;
+        } sampler_heap{{D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, 1, D3D12_DESCRIPTOR_HEAP_FLAG_NONE},
+                       reinterpret_cast<UINT64>(backing), sampler_stride};
+        void* sampler_slots = nullptr;
+        if (FAILED(static_cast<HRESULT>(invoke(device, 14, word(&sampler_heap), word(&__uuidof(ID3D12DescriptorHeap)),
+                                               word(&sampler_slots)))) || !sampler_slots)
+            return 72;
+        const StreamWord sampler_cpu = invoke(sampler_slots, 9);
+        if (!sampler_cpu) return 73;
+        D3D12_SAMPLER_DESC sampler{};
+        sampler.Filter = D3D12_FILTER_MIN_MAG_MIP_POINT;
+        sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+        sampler.MaxAnisotropy = 1;
+        sampler.ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
+        sampler.MaxLOD = D3D12_FLOAT32_MAX;
+        invoke(device, 22, word(&sampler), sampler_cpu);
+        constexpr UINT token_magic = 0x56573258;  // "X2WV"
+        if (reinterpret_cast<const UINT*>(backing)[0] != token_magic) return 82;
+        std::memcpy(reinterpret_cast<void*>(cpu), backing, sampler_stride);
+    }
+    if (root_uav && mode != "dispatch-root-uav-unset") {
+        UINT64 address = reinterpret_cast<UINT64>(buffers[1] + 4);
+        if (mode == "dispatch-root-uav-null") address = 0;
+        else if (mode == "dispatch-root-uav-unaligned") address += 4;
+        else if (mode == "dispatch-root-uav-unplaced" || mode == "dispatch-root-uav-copied") address = between;
+        else if (root_uav_copied_live) address = between + 16;
+        else if (mode == "dispatch-root-uav-past-end") address = reinterpret_cast<UINT64>(buffers[1] + words);
+        else if (mode == "dispatch-root-uav-no-access") address = reinterpret_cast<UINT64>(buffers[0]);
+        invoke(list, 45, 0, address);
+        if (mode == "dispatch-root-uav-root-changed") {
+            invoke(list, 33, word(slot67_other_root));
+            invoke(list, 33, word(slot67_root));
+        } else if (mode == "dispatch-root-uav-same-root") {
+            invoke(list, 33, word(slot67_root));
+        } else if (mode == "dispatch-root-uav-reset") {
+            if (FAILED(static_cast<HRESULT>(invoke(list, 9))) || FAILED(static_cast<HRESULT>(invoke(list, 139, word(allocator))))) return 74;
+            bind();
+        }
+    }
+    if (root_srv && mode != "dispatch-root-srv-unset") {
+        UINT64 addr0 = reinterpret_cast<UINT64>(buffers[0]);
+        UINT64 addr1 = reinterpret_cast<UINT64>(buffer2);
+        if (mode == "dispatch-root-srv-offset") {
+            addr0 += 16;
+            addr1 += 32;
+        } else if (mode == "dispatch-root-srv-upload") {
+            auto* const up = static_cast<UINT*>(reinterpret_cast<void*>(invoke(list, 148, words * sizeof(UINT), 256)));
+            if (!up) return 81;
+            std::memcpy(up, buffers[0], words * sizeof(UINT));
+            addr0 = reinterpret_cast<UINT64>(up) + 16;
+        } else if (mode == "dispatch-root-srv-null") {
+            addr0 = 0;
+        } else if (mode == "dispatch-root-srv-unaligned") {
+            addr0 += 2;
+        } else if (mode == "dispatch-root-srv-unaligned-16") {
+            addr0 += 4;
+        } else if (mode == "dispatch-root-srv-unmapped" || mode == "dispatch-root-srv-copied") {
+            addr0 = between;
+        } else if (root_srv_copied_live) {
+            addr0 = between + 4;
+        } else if (mode == "dispatch-root-srv-same-buffer") {
+            addr0 = reinterpret_cast<UINT64>(buffers[1]);
+        }
+        invoke(list, 43, 2, addr0);
+        if (mode != "dispatch-root-srv-unset-second") invoke(list, 43, 3, addr1);
+    }
+    if (root_cbv && mode != "dispatch-root-cbv-unset") {
+        const UINT bytes = mode == "dispatch-root-cbv-short" ? 0x84 : 256;
+        auto* const upload = reinterpret_cast<UINT*>(invoke(list, 148, bytes, 256));
+        if (!upload) return 81;
+        std::fill_n(upload, bytes / sizeof(UINT), 0x1257a0c9u);
+        if (bytes == 256) upload[0x84 / sizeof(UINT)] = 0x6ae317c4u;
+        invoke(list, 41, 2, word(upload));
+        if (mode == "dispatch-root-cbv-misaligned") invoke(list, 41, 2, word(upload + 4));
+    }
+    if (mode == "dispatch-root-srv-root-changed") {
+        invoke(list, 33, word(slot67_other_root));
+        invoke(list, 33, word(slot67_root));
+    } else if (mode == "dispatch-root-srv-same-root") {
+        invoke(list, 33, word(slot67_root));
+    } else if (mode == "dispatch-root-srv-reset") {
+        if (FAILED(static_cast<HRESULT>(invoke(list, 9))) || FAILED(static_cast<HRESULT>(invoke(list, 139, word(allocator))))) return 74;
+        bind();
+    }
+    if (!root_uav) {
+        if (mode != "dispatch-missing-word") invoke(list, 37, 0, constants[0], 0);
+        invoke(list, 40, 0, 2, word(graphics), 0);
+        invoke(list, 39, 0, 1, word(&constants[1]), 1);
+    }
+    if (mode == "dispatch-root-changed") invoke(list, 33, word(slot67_other_root));
+    if (mode == "dispatch-root-changed" || mode == "dispatch-same-root") invoke(list, 33, word(slot67_root));
+    if (mode == "dispatch-reset") {
+        if (FAILED(static_cast<HRESULT>(invoke(list, 9))) || FAILED(static_cast<HRESULT>(invoke(list, 139, word(allocator))))) return 74;
+        bind();
+    }
+    if ((heap_record && mode != "dispatch-heap-logical-unbound") || root_srv || root_cbv || heap_waterfall)
+        invoke(list, 39, 0, 1, word(&constants[2]), 2);
+    constexpr UINT index_bytes = 0x400, index_word = 0x270 / sizeof(UINT);
+    const auto write_heap_index = [&](const UINT* index) {
+        const UINT64 address = reinterpret_cast<UINT64>(mode == "dispatch-heap-word-placed" ? buffers[0] : index);
+        const UINT view[4] = {static_cast<UINT>(address), static_cast<UINT>(address >> 32),
+            mode == "dispatch-heap-word-past" ? UINT{index_word * sizeof(UINT)}
+                : mode == "dispatch-heap-word-placed" ? words * 4 : index_bytes, 0};
+        std::memcpy(reinterpret_cast<void*>(cpu + 96), view, sizeof(view));
+    };
+    const UINT* first_heap_index = nullptr;
+    if (heap_word) {
+        // The index buffer of table byte 96, in this recording's upload memory (list slot 148). Byte 288 + 336 * 1
+        // holds the index, 2; every other word names record 0 or 1, the output's descriptor.
+        auto* const index = reinterpret_cast<UINT*>(mapped_copied_index ? between : invoke(list, 148, index_bytes, 256));
+        if (!index) return 81;
+        std::memset(index, 0, index_bytes);
+        index[0x120 / 4] = index[0x150 / 4] = 1;
+        index[index_word] = (mode == "dispatch-heap-word-outside" || mode == "dispatch-indirect-heap-mapped-outside") ? 0x07ffffffu
+            : mode == "dispatch-indirect-heap-mapped-alias" ? 259u
+            : mode == "dispatch-indirect-heap-mapped-empty" ? 514u
+            : mapped_address_view ? 515u
+            : mapped_copied_index ? 0u
+            : mapped_heap ? 258u : 2u;
+        if (mapped_copied_index) {
+            const UINT width = index_bytes + (mapped_adopted_view ? sizeof(input) : 0);
+            const D3D12_RESOURCE_DESC desc{D3D12_RESOURCE_DIMENSION_BUFFER, 0, width, 1, 1, 1, DXGI_FORMAT_UNKNOWN,
+                {1, 0}, D3D12_TEXTURE_LAYOUT_ROW_MAJOR};
+            void* backing = nullptr;
+            if (FAILED(static_cast<HRESULT>(invoke(device, 133, word(index), word(&desc), D3D12_RESOURCE_STATE_COMMON, 0,
+                    word(&__uuidof(ID3D12Resource)), word(&backing))))) return 81;
+            if (mapped_adopted_view) {
+                // The fixed index input adopts the buffer. The compiler then
+                // reads a different window of that same buffer at logical slot 258.
+                D3D12_SHADER_RESOURCE_VIEW_DESC view{DXGI_FORMAT_R32_TYPELESS, D3D12_SRV_DIMENSION_BUFFER,
+                                                     D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING};
+                view.Buffer.FirstElement = index_bytes / sizeof(UINT);
+                view.Buffer.NumElements = words;
+                view.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
+                const auto increment = invoke(device, 15, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+                invoke(device, 18, word(backing), word(&view), cpu + 258 * increment);
+            }
+        }
+        first_heap_index = index;
+        write_heap_index(index);
+    }
+    if (!root_uav) invoke(list, 35, 1, table_gpu + (heap_waterfall && !heap_short ? 128u : 0u));
+    if (change_table_root) {
+        invoke(list, 33, word(slot67_other_root));
+        invoke(list, 33, word(slot67_root));
+    }
+    if (change_table_heap) invoke(list, 32, 1, word(&other_heap));
+    if (change_table_root || change_table_heap) {
+        // Give Dispatch the expected entry values without rebinding slot 35.
+        invoke(list, 37, 0, constants[0], 0);
+        invoke(list, 39, 0, 1, word(&constants[1]), 1);
+    }
+    if (mode == "dispatch-table-offset") invoke(list, 32, 1, word(&heap));  // same heap keeps the offset table
+    if (mapped_exact_view || mode == "dispatch-input-memory-view-gpu")
+        invoke(list, 15, word(copied), sizeof(UINT), word(placed[0]), 0, sizeof(input));
+    if (cross_input_copy) {
+        void* producer_allocator = nullptr;
+        void* producer = nullptr;
+        if (FAILED(static_cast<HRESULT>(invoke(device, 9, list_type, word(&__uuidof(ID3D12CommandAllocator)),
+                                               word(&producer_allocator)))) ||
+            FAILED(static_cast<HRESULT>(invoke(device, 73, word(list_desc), word(producer_allocator), 0,
+                                               word(&__uuidof(ID3D12GraphicsCommandList)), word(&producer)))) ||
+            FAILED(static_cast<HRESULT>(invoke(producer, 139, word(producer_allocator))))) return 74;
+        const UINT copied_bytes = mode == "dispatch-input-copy-cross-partial" ? cross_input_bytes - sizeof(UINT) :
+            cross_input_bytes;
+        invoke(producer, 15, word(copied), sizeof(UINT), word(placed[0]), 0, copied_bytes);
+        if (FAILED(static_cast<HRESULT>(invoke(producer, 9)))) return 75;
+        if (mode != "dispatch-input-copy-cross-pending") invoke(queue, 10, 1, word(&producer));
+        // The copied placement's CPU bytes intentionally disagree with the GPU copy.
+        std::fill_n(reinterpret_cast<UINT*>(between) + 1, cross_input_words, 0xdeadbeefu);
+    }
+    if (seed_snapshot) {
+        // Keep the zero-filled slice on this recording while the next dispatch takes its own snapshot.
+        std::memset(reinterpret_cast<void*>(between), 0, sizeof(input));
+        invoke(list, 14, 3, 2, 2);
+        std::memcpy(reinterpret_cast<void*>(between), input, sizeof(input));
+    }
+    const bool measure_snapshot_pool = snapshot_input || mode == "dispatch-input-null";
+    const UINT64 snapshot_used_before = measure_snapshot_pool ? x2w_d3d12_snapshot_pool_used() : 0;
+    constexpr UINT sync_samples = 25;
+    const UINT readback_samples = mapped_leased_address_view ? 3u : sync_samples;
+    void* sync_readback = nullptr;
+    void* second_list = nullptr;
+    Slot67Indirect second_record;
+    if (pixel) record.capture_before_consumer(adapter, device, list);
+    if (mapped_sync || mapped_leased_address_view) {
+        const D3D12_RESOURCE_DESC desc{D3D12_RESOURCE_DIMENSION_BUFFER, 0, readback_samples * sizeof(input), 1, 1, 1,
+            DXGI_FORMAT_UNKNOWN, {1, 0}, D3D12_TEXTURE_LAYOUT_ROW_MAJOR};
+        sync_readback = make_committed(device, D3D12_HEAP_TYPE_READBACK, desc, D3D12_RESOURCE_STATE_COPY_DEST);
+        if (!sync_readback) return 71;
+    }
+    if (mapped_leased_address_view) {
+        record.execute(list, 1, false, false);
+        invoke(list, 15, word(sync_readback), 0, word(placed[1]), 0, sizeof(input));
+        invoke(list, 15, word(sync_readback), 2 * sizeof(input), word(placed[1]), 0, sizeof(input));
+        if (FAILED(static_cast<HRESULT>(invoke(list, 9)))) return 75;
+        std::copy_n(input, words, address_view_input);
+        ULONG_PTR unmapped = 0;
+        if (!remap(&xmem_page, 1, &unmapped) || !free_pages(1, grants.data()) ||
+            !remap(&xmem_page, 1, &grants[1])) return 70;
+        auto* const replacement = static_cast<UINT*>(xmem_page);
+        std::fill_n(replacement, address_view_bytes / sizeof(UINT), address_guard);
+        std::copy_n(input, words, address_view_input);
+
+        // Keep the same slot 70 token and CPU virtual address across the page replacement.
+        void* second_allocator = nullptr;
+        if (FAILED(static_cast<HRESULT>(invoke(device, 9, list_type, word(&__uuidof(ID3D12CommandAllocator)),
+                                               word(&second_allocator)))) ||
+            FAILED(static_cast<HRESULT>(invoke(device, 73, word(list_desc), word(second_allocator), 0,
+                                               word(&__uuidof(ID3D12GraphicsCommandList)), word(&second_list)))) ||
+            FAILED(static_cast<HRESULT>(invoke(second_list, 139, word(second_allocator))))) return 74;
+        second_record.prepare(adapter, device, second_list, buffer2 + 0x10000 / sizeof(UINT), groups);
+        void* const first_list = list;
+        list = second_list;
+        bind();
+        list = first_list;
+        invoke(second_list, 37, 0, constants[0], 0);
+        invoke(second_list, 40, 0, 2, word(graphics), 0);
+        invoke(second_list, 39, 0, 1, word(&constants[1]), 1);
+        invoke(second_list, 39, 0, 1, word(&constants[2]), 2);
+        auto* const second_index = reinterpret_cast<UINT*>(invoke(second_list, 148, index_bytes, 256));
+        if (!second_index) return 81;
+        std::memcpy(second_index, first_heap_index, index_bytes);
+        write_heap_index(second_index);
+        invoke(second_list, 35, 1, table_gpu);
+        second_record.execute(second_list, 1, false, false);
+        invoke(second_list, 15, word(sync_readback), sizeof(input), word(placed[1]), 0, sizeof(input));
+        if (FAILED(static_cast<HRESULT>(invoke(second_list, 9)))) return 75;
+        address_view_input[0] ^= address_view_update;
+    } else if (mapped_sync) {
+        const auto increment = invoke(device, 15, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        auto* const selected = reinterpret_cast<void*>(cpu + 258 * increment);
+        for (UINT sample = 0; sample < sync_samples; ++sample) {
+            if (sample == 5) std::memset(selected, 0, increment);
+            if (sample == 10) {
+                descriptors[0][3] = 0x01000000u | (20u << 12) | 0xfacu;
+                std::memcpy(selected, descriptors[0], sizeof(descriptors[0]));
+            }
+            if (sample == 15) {
+                D3D12_SHADER_RESOURCE_VIEW_DESC view{DXGI_FORMAT_R32_TYPELESS, D3D12_SRV_DIMENSION_BUFFER,
+                                                     D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING};
+                view.Buffer.NumElements = words;
+                view.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
+                invoke(device, 18, word(placed[0]), word(&view), word(selected));
+            }
+            if (sample == 20) *reinterpret_cast<UINT*>(cpu + (mapped_slots - 1) * increment) = 1;
+            record.execute(list, 1, false, false);
+            invoke(list, 15, word(sync_readback), sample * sizeof(input), word(placed[1]), 0, sizeof(input));
+        }
+    } else if (native_refusals) {
+        for (auto* pipeline : native_refusal_pipelines) {
+            invoke(list, 25, word(pipeline));
+            invoke(list, 14, 3, 2, 2);
+        }
+    } else if (indirect) record.execute(list, mode == "dispatch-indirect-multi" ? 2 : 1,
+                                 mode == "dispatch-indirect-counted", mode == "dispatch-indirect-outside");
+    else if (heap_waterfall) invoke(list, 14, 1, 1, 1);
+    else if (mode == "dispatch-reference-2" || mode == "dispatch-reference-5")
+        invoke(list, 14, mode == "dispatch-reference-2" ? 2 : 5, 1, 1);
+    else if (root_uav) invoke(list, 14, 1, 1, 1);
+    else if (mode == "dispatch-root-srv-records32" || root_cbv) invoke(list, 14, 3, 3, 1);
+    else if (cross_input_copy) invoke(list, 14, 1, 1, 1);
+    else if (mode != "dispatch-none" && mode != "dispatch-root-srv-none")
+        invoke(list, 14, 3, full_wave ? 3 : 2, full_wave ? 1 : 2);
+    if (measure_snapshot_pool)
+        std::printf("snapshot pool used bytes: %llu -> %llu\n", snapshot_used_before, x2w_d3d12_snapshot_pool_used());
+    if (copied_token_output && !mixed_copied_output) {
+        // An attempted read of the very placement whose UAV could not be made guest-visible.
+        invoke(list, 15, word(placed[1]), 16, word(copied_token_output), 16, 16);
+    }
+    if (heap_wide_copied) std::copy(wide_data.begin(), wide_data.end(), buffers[0] + wide_read_word);
+    if (mapped_copied_index) reinterpret_cast<UINT*>(between)[index_word] = 258u;
+    if (mapped_adopted_view) std::memcpy(reinterpret_cast<void*>(between + index_bytes), input, sizeof(input));
+    if (mapped_copied_view) std::memcpy(reinterpret_cast<void*>(between + copied_view_offset), input, sizeof(input));
+    if (mapped_address_view) {
+        if (FAILED(static_cast<HRESULT>(invoke(list, 9)))) return 75;
+        std::copy_n(input, words, address_view_input);
+    }
+    if (root_srv_copied_live) std::memcpy(reinterpret_cast<void*>(between), input, sizeof(input));
+    if (const int rc = submit(pixel ? 2 : 1, !mapped_address_view && !mapped_leased_address_view, second_list)) return rc;
+    if (mapped_address_view) {
+        char path[MAX_PATH];
+        const DWORD n = GetEnvironmentVariableA("X2W_TEST_RAW_HEAP_READBACK", path, MAX_PATH);
+        if (!n || n >= MAX_PATH || !std::ofstream(path, std::ios::binary).write(
+                reinterpret_cast<const char*>(buffers[1]), sizeof(input))) return 83;
+        address_view_input[0] ^= address_view_update;
+        if (const int rc = submit(2, false)) return rc;
+        if (address_view_input[0] != (input[0] ^ address_view_update) ||
+            !std::equal(input + 1, input + words, address_view_input + 1) ||
+            address_view_input[-1] != address_guard || address_view_input[words] != address_guard) return 79;
+    }
+    if (mapped_leased_address_view) {
+        if (!second_record.check_record(groups)) return 80;
+        // The closed first recording still reads the old pinned physical page
+        // after the second recording refreshed the new one. Re-run both in
+        // order so the final public output remains the second generation.
+        if (const int rc = submit(2, false)) return rc;
+        void* first_output = nullptr;
+        const D3D12_RANGE read_first{0, sizeof(input)}, no_write{};
+        if (FAILED(static_cast<HRESULT>(invoke(sync_readback, 8, 0, word(&read_first), word(&first_output)))) ||
+            !first_output) return 83;
+        const bool old_generation = std::memcmp(buffers[1], first_output, sizeof(input)) == 0;
+        invoke(sync_readback, 9, 0, word(&no_write));
+        if (!old_generation) return 83;
+        std::swap(list, second_list);
+        const int replay = submit(3, false);
+        std::swap(list, second_list);
+        if (replay) return replay;
+        if (address_view_input[0] != (input[0] ^ address_view_update) ||
+            !std::equal(input + 1, input + words, address_view_input + 1) ||
+            address_view_input[-1] != address_guard || address_view_input[words] != address_guard) return 79;
+    }
+    if (test_writeback_remap) {
+        if (!std::all_of(root_uav_decoy, root_uav_decoy + words, [](UINT value) { return value == sentinel; })) return 83;
+        std::puts("copied UAV: the old submission left the replacement XMem page untouched");
+    } else if (test_writeback) {
+        for (UINT i = 0; i < words; ++i) {
+            const UINT expected = i == 4 ? cpu_override : 5 <= i && i < 36 ? i - 3 : sentinel;
+            if (root_uav_decoy[i] != expected) {
+                std::fprintf(stderr, "writeback word %u: got %08x, expected %08x\n", i, root_uav_decoy[i], expected);
+                return 83;
+            }
+        }
+        std::puts("copied UAV: GPU words visible before guest fence publication, later CPU store preserved");
+        X2wLinearBufferInfo first{}, replayed{};
+        if (!x2w_d3d12_linear_buffer_info(root_copied_output, &first)) return 83;
+        if (const int rc = submit(2, false)) return rc;  // submit the same closed recording again
+        if (!x2w_d3d12_linear_buffer_info(root_copied_output, &replayed) ||
+            replayed.bytes_copied != first.bytes_copied + sizeof(UINT) || root_uav_decoy[4] != 1) return 83;
+        std::puts("copied UAV: replay of the closed list refreshed just the CPU-authored DWORD and wrote it back again");
+    }
+    const auto* refresh_flag = std::getenv("X2W_MESH86_MATERIAL_REFRESH");
+    if (mapped_copied_view && refresh_flag && !std::strcmp(refresh_flag, "1")) {
+        X2wLinearBufferInfo info{};
+        if (!x2w_d3d12_linear_buffer_info(copied_view, &info) || info.bytes_copied != 4096) return 83;
+        std::printf("dynamic copied view: refreshed %llu of %u bytes\n", info.bytes_copied, copied_view_bytes);
+    }
+    if (mixed_copied_output || root_uav_copied_live) {
+        auto* const title = reinterpret_cast<UINT*>(between);
+        if (!root_uav_copied_live)
+            for (UINT i = 1; i < words; i += 3) title[i] = 0x12340000u + i;
+        if (FAILED(static_cast<HRESULT>(invoke(allocator, 8))) ||
+            FAILED(static_cast<HRESULT>(invoke(list, 139, word(allocator))))) return 74;
+        invoke(list, 15, word(placed[1]), 0, word(root_uav_copied_live ? root_copied_output : copied_token_output), 0, sizeof(input));
+        if (const int rc = submit(test_writeback && !test_writeback_remap ? 3 : 2)) return rc;
+    }
+    if (sync_readback) {
+        char path[MAX_PATH];
+        const DWORD n = GetEnvironmentVariableA("X2W_TEST_RAW_HEAP_READBACK", path, sizeof(path));
+        void* data = nullptr;
+        if (!n || n >= sizeof(path) || FAILED(static_cast<HRESULT>(invoke(sync_readback, 8, 0, 0, word(&data)))) || !data)
+            return 83;
+        if (!std::ofstream(path, std::ios::binary).write(static_cast<const char*>(data), readback_samples * sizeof(input)))
+            return 83;
+        invoke(sync_readback, 9, 0, 0);
+    }
+    if (pixel) {
+        std::printf("guest queue=%p consumer fence=2 completed\n", queue);
+        if (!record.check_record(groups, write_zero, true)) return 80;
+        const bool stale = mode == "dispatch-indirect-pixel-5-stale";
+        record.draw_pixels(adapter, device, queue, placed[stale ? 0 : 1], stale);
+    }
+    if (copied_token_output) {
+        D3D12_RANGE range{16, 32}, none{};
+        void* mapped = nullptr;
+        if (FAILED(static_cast<HRESULT>(invoke(copied_token_output, 8, 0, word(&range), word(&mapped)))) ||
+            mapped != reinterpret_cast<void*>(between)) return 83;
+        invoke(copied_token_output, 9, 0, word(&none));
+    }
+    if (indirect && !pixel && !record.check_record(groups)) return 80;
+    for (UINT i = 0; i < words; ++i)
+        if (buffers[0][i] != input[i]) return 79;  // the input must stay as written
+    if (root_uav &&
+        ((!test_writeback && !std::all_of(root_uav_decoy, root_uav_decoy + words, [](UINT value) { return value == sentinel; })) ||
+         !std::all_of(buffers[1] + words, buffers[1] + words + guard_words, [](UINT value) { return value == sentinel; })))
+        return 79;
+    if (long_run) {
+        UINT first[words];
+        std::memcpy(first, buffers[1], sizeof(first));
+        for (UINT frame = 1; frame < long_frames; ++frame) {
+            std::fill_n(buffers[1], words, 0xc5c5c5c5u);
+            if (FAILED(static_cast<HRESULT>(invoke(allocator, 8)))) return 84;
+            // Keep each submitted list alive and closed so only fenced submit can drop its snapshot hold.
+            if (keep_closed && FAILED(static_cast<HRESULT>(invoke(device, 73, word(list_desc), word(allocator), 0,
+                    word(&__uuidof(ID3D12GraphicsCommandList)), word(&list))))) return 72;
+            if (FAILED(static_cast<HRESULT>(invoke(list, 139, word(allocator))))) return 74;
+            bind();
+            invoke(list, 37, 0, constants[0], 0);
+            invoke(list, 40, 0, 2, word(graphics), 0);
+            invoke(list, 39, 0, 1, word(&constants[1]), 1);
+            invoke(list, 35, 1, gpu);
+            invoke(list, 14, 3, 2, 2);
+            if (FAILED(static_cast<HRESULT>(invoke(list, 9)))) return 75;
+            invoke(queue, 10, 1, word(&list));
+            if (FAILED(static_cast<HRESULT>(invoke(queue, 14, word(fence), frame + 1)))) return 76;
+            for (const ULONGLONG deadline = GetTickCount64() + 10000; invoke(fence, 8) < frame + 1;) {
+                if (GetTickCount64() >= deadline) return 78;
+                Sleep(1);
+            }
+            if (std::memcmp(first, buffers[1], sizeof(first)) != 0) return 85;  // a frame gave other words than the first
+            for (UINT i = 0; i < words; ++i)
+                if (buffers[0][i] != input[i]) return 79;
+        }
+    }
+    if (native_totals || native_refusals)
+        for (int frame = 0; frame < 300; ++frame) invoke(queue, 32, 0, 0, 0);
+    if (GetEnvironmentVariableW(L"X2W_COMPUTE_SNAPSHOT_KEY", nullptr, 0)) invoke(queue, 32, 0, 0, 0);
+    x2w_d3d12_compute_census();
+    char path[MAX_PATH];
+    const DWORD n = GetEnvironmentVariableA(output_variable, path, MAX_PATH);
+    if (!n || n >= MAX_PATH) return 2;
+    std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(buffers[1]), words * sizeof(UINT));
+    return 0;
+}
+
+using DispatchTestEvent = std::unique_ptr<void, decltype(&CloseHandle)>;
+
+static DispatchTestEvent dispatch_test_event(const wchar_t* variable)
+{
+    const std::wstring name = L"x2w-startup-compute-" + std::to_wstring(GetCurrentProcessId()) + L"-" + variable;
+    DispatchTestEvent event(CreateEventW(nullptr, TRUE, FALSE, name.c_str()), CloseHandle);
+    if (event && !SetEnvironmentVariableW(variable, name.c_str())) event.reset();
+    return event;
+}
+
+static int dispatch_native_worker(IDXGIAdapter* adapter, void* device)
+{
+    const auto gate = dispatch_test_event(L"X2W_TEST_NATIVE_COMPUTE_GATE");
+    const auto done = dispatch_test_event(L"X2W_TEST_NATIVE_COMPUTE_DONE");
+    if (!gate || !done) return 2;
+    if (const int rc = dispatch_slot67(adapter, device, "dispatch-records32")) return rc;
+    std::puts("first slot 67 Dispatch fenced");
+    std::fflush(stdout);
+    if (std::getchar() != '\n' || !SetEvent(gate.get())) return 2;
+    if (WaitForSingleObject(done.get(), 30000) != WAIT_OBJECT_0) {
+        std::fputs("slot 67 native worker did not complete\n", stderr);
+        return 86;
+    }
+    return dispatch_slot67(adapter, device, "dispatch-records32");
+}
+
+static int dispatch_published_lock(IDXGIAdapter* adapter, void* device)
+{
+    const auto gate = dispatch_test_event(L"X2W_TEST_PUBLISHED_COMPUTE_GATE");
+    const auto entered = dispatch_test_event(L"X2W_TEST_PUBLISHED_COMPUTE_ENTERED");
+    if (!gate || !entered) return 2;
+    int result = 0;
+    std::thread dispatch([&] { result = dispatch_slot67(adapter, device, "dispatch-records32"); });
+    const bool loading = WaitForSingleObject(entered.get(), 20000) == WAIT_OBJECT_0;
+    if (loading) x2w_d3d12_compute_census();  // this must acquire draw_lock while the loader waits
+    const bool released = SetEvent(gate.get());
+    dispatch.join();
+    return loading && released ? result : 86;
+}
+
+// dispatch-published-native: the native worker publishes while the first Dispatch's published load is paused.
+// The loaded candidate must be discarded and the Dispatch must record the native program.
+static int dispatch_published_native(IDXGIAdapter* adapter, void* device)
+{
+    const auto gate = dispatch_test_event(L"X2W_TEST_PUBLISHED_COMPUTE_GATE");
+    const auto entered = dispatch_test_event(L"X2W_TEST_PUBLISHED_COMPUTE_ENTERED");
+    const auto native_gate = dispatch_test_event(L"X2W_TEST_NATIVE_COMPUTE_GATE");
+    const auto native_done = dispatch_test_event(L"X2W_TEST_NATIVE_COMPUTE_DONE");
+    if (!gate || !entered || !native_gate || !native_done) return 2;
+    int result = 0;
+    std::thread dispatch([&] { result = dispatch_slot67(adapter, device, "dispatch-records32"); });
+    const bool loading = WaitForSingleObject(entered.get(), 20000) == WAIT_OBJECT_0;
+    const bool native = loading && SetEvent(native_gate.get()) &&
+                        WaitForSingleObject(native_done.get(), 30000) == WAIT_OBJECT_0;
+    const bool released = SetEvent(gate.get());
+    dispatch.join();
+    if (!loading) std::fputs("slot 67 published load did not start\n", stderr);
+    else if (!native) std::fputs("slot 67 native worker did not complete during the published load\n", stderr);
+    return loading && native && released ? result : 86;
+}
+
+// dispatch-published-concurrent: a second thread dispatches the same key while the first one's published load is
+// paused. The second Dispatch must wait for that load instead of starting its own, then record the same program.
+// Its output goes to X2W_TEST_DISPATCH_OUT2.
+static int dispatch_published_concurrent(IDXGIAdapter* adapter, void* device)
+{
+    const auto gate = dispatch_test_event(L"X2W_TEST_PUBLISHED_COMPUTE_GATE");
+    const auto entered = dispatch_test_event(L"X2W_TEST_PUBLISHED_COMPUTE_ENTERED");
+    if (!gate || !entered) return 2;
+    int first = 0, second = 0;
+    std::thread one([&] { first = dispatch_slot67(adapter, device, "dispatch-records32"); });
+    const bool loading = WaitForSingleObject(entered.get(), 20000) == WAIT_OBJECT_0;
+    const bool started = loading && ResetEvent(entered.get());
+    std::thread two;
+    bool second_load = false;
+    if (started) {
+        two = std::thread([&] { second = dispatch_slot67(adapter, device, "dispatch-records32", "X2W_TEST_DISPATCH_OUT2"); });
+        // A second load of the key signals the entered event again; a waiting Dispatch does not.
+        second_load = WaitForSingleObject(entered.get(), 10000) == WAIT_OBJECT_0;
+        // Counts a Dispatch only once it has released draw_lock: in the wait, or in a second load.
+        x2w_d3d12_compute_census();
+    }
+    std::printf("second published load entered: %s\n", second_load ? "yes" : "no");
+    std::fflush(stdout);
+    const bool released = SetEvent(gate.get());
+    one.join();
+    if (two.joinable()) two.join();
+    if (!started || !released) return 86;
+    return first ? first : second;
+}
+
+// dispatch-uav16: 16 placed raw-buffer UAVs (32 words each) at table bytes 0, 32, ..., 480,
+// dispatched as (1, 1, 1). Writes all 16 * 32 output words in slot order to X2W_TEST_DISPATCH_OUT.
+static int dispatch_uav16(void* device)
+{
+    constexpr UINT uavs = 16, words_per_uav = 32, sentinel = 0xc5c5c5c5u;
+    const auto word = [](const void* value) { return reinterpret_cast<StreamWord>(value); };
+    auto* memory = static_cast<UINT*>(VirtualAlloc(nullptr, uavs * 0x10000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    if (!memory) return 70;
+    void* placed[uavs]{};
+    UINT descriptors[uavs][4]{};
+    for (UINT k = 0; k < uavs; ++k) {
+        UINT* const buf = memory + k * (0x10000 / sizeof(UINT));
+        std::fill_n(buf, words_per_uav, sentinel);
+        const D3D12_RESOURCE_DESC desc{D3D12_RESOURCE_DIMENSION_BUFFER, 0, words_per_uav * sizeof(UINT), 1, 1, 1,
+            DXGI_FORMAT_UNKNOWN, {1, 0}, D3D12_TEXTURE_LAYOUT_ROW_MAJOR, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS};
+        if (FAILED(static_cast<HRESULT>(invoke(device, 133, word(buf), word(&desc), D3D12_RESOURCE_STATE_COMMON, 0,
+                word(&__uuidof(ID3D12Resource)), word(&placed[k]))))) return 71;
+        const UINT64 address = reinterpret_cast<UINT64>(buf);
+        const UINT view[4] = {static_cast<UINT>(address), static_cast<UINT>(address >> 32) | (4u << 16), words_per_uav, 0};
+        std::memcpy(descriptors[k], view, sizeof(view));
+    }
+    const struct {
+        D3D12_DESCRIPTOR_HEAP_DESC desc;
+        UINT64 backing, bytes;
+    } heap_desc{{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, uavs, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE}, 0, 0};
+    void *heap = nullptr, *queue = nullptr, *allocator = nullptr, *list = nullptr, *fence = nullptr;
+    const D3D12_COMMAND_QUEUE_DESC queue_desc{D3D12_COMMAND_LIST_TYPE_DIRECT};
+    const UINT list_desc[]{static_cast<UINT>(D3D12_COMMAND_LIST_TYPE_DIRECT), 2, 1, 0};
+    if (FAILED(static_cast<HRESULT>(invoke(device, 14, word(&heap_desc), word(&__uuidof(ID3D12DescriptorHeap)), word(&heap)))) ||
+        FAILED(static_cast<HRESULT>(invoke(device, 8, word(&queue_desc), word(&__uuidof(ID3D12CommandQueue)), word(&queue)))) ||
+        FAILED(static_cast<HRESULT>(invoke(device, 9, D3D12_COMMAND_LIST_TYPE_DIRECT, word(&__uuidof(ID3D12CommandAllocator)), word(&allocator)))) ||
+        FAILED(static_cast<HRESULT>(invoke(device, 73, word(list_desc), word(allocator), 0, word(&__uuidof(ID3D12GraphicsCommandList)), word(&list)))) ||
+        FAILED(static_cast<HRESULT>(invoke(device, 36, 0, 0, word(&__uuidof(ID3D12Fence)), word(&fence))))) return 72;
+    const StreamWord cpu = invoke(heap, 9), gpu = invoke(heap, 10);
+    if (!cpu || !gpu) return 73;
+    for (UINT k = 0; k < uavs; ++k)
+        std::memcpy(reinterpret_cast<void*>(cpu + k * 32u), descriptors[k], sizeof(descriptors[k]));
+    if (FAILED(static_cast<HRESULT>(invoke(list, 139, word(allocator))))) return 74;
+    const UINT c1 = 0x9e3779b9u;
+    invoke(list, 32, 1, word(&heap));
+    invoke(list, 25, word(slot67_pipeline));
+    invoke(list, 33, word(slot67_root));
+    invoke(list, 37, 0, 0x01234567u, 0);
+    invoke(list, 39, 0, 1, word(&c1), 1);
+    invoke(list, 35, 1, gpu);
+    invoke(list, 14, 1, 1, 1);
+    if (FAILED(static_cast<HRESULT>(invoke(list, 9)))) return 75;
+    invoke(queue, 10, 1, word(&list));
+    if (FAILED(static_cast<HRESULT>(invoke(queue, 14, word(fence), 1)))) return 76;
+    const ULONGLONG deadline = GetTickCount64() + 10000;
+    for (;;) {
+        const auto completed = invoke(fence, 8);
+        const HRESULT removed = static_cast<HRESULT>(invoke(device, 37));
+        if (completed == ~UINT64{0} || FAILED(removed)) {
+            std::fprintf(stderr, "slot 67 Dispatch fence: device removed (0x%08lx)\n", static_cast<unsigned long>(removed));
+            return 78;
+        }
+        if (completed == 1) break;
+        if (GetTickCount64() >= deadline) {
+            std::fputs("slot 67 Dispatch fence: timed out\n", stderr);
+            return 78;
+        }
+        Sleep(1);
+    }
+    x2w_d3d12_compute_census();
+    char path[MAX_PATH];
+    const DWORD n = GetEnvironmentVariableA("X2W_TEST_DISPATCH_OUT", path, MAX_PATH);
+    if (!n || n >= MAX_PATH) return 2;
+    std::ofstream output(path, std::ios::binary);
+    for (UINT k = 0; k < uavs; ++k)
+        output.write(reinterpret_cast<const char*>(memory + k * (0x10000 / sizeof(UINT))), words_per_uav * sizeof(UINT));
+    return output ? 0 : 2;
+}
+
+// The image store program of startup_compute_image_store_d16_check.py through the stand-in's own list: a committed
+// 32x8 RGBA16_FLOAT texture (device slot 127) filled with sentinel halves by CopyTextureRegion (list slot 16), an
+// unordered access view of it (device slot 19) whose token the stand-in writes into the title heap at table byte 64,
+// three root constants, Dispatch of 2x1x1 groups, and the texture copied to a readback buffer whose 1024 halves go
+// to X2W_TEST_DISPATCH_OUT. texture-store-none records no Dispatch; texture-store-denied creates the texture
+// without unordered access, so the stand-in records its view as not created. texture-store-uint makes the texture
+// and its view RGBA16_UINT; texture-store-occupied then asks for a view of a texture without unordered access at the same
+// handle, which keeps the first view; texture-store-self also creates a shader resource view of the texture at table byte 0.
+// texture-store-mips adds a second UAV of the same texture. The swapped mode reverses the two mip views.
+static int texture_slot67(IDXGIAdapter* adapter, void* device, const std::string& mode)
+{
+    constexpr UINT width = 32;
+    const bool exact = mode.rfind("texture-exact-", 0) == 0;
+    const bool exact_uint_volume = mode == "texture-exact-uint-volume";
+    const bool r8_bits = mode == "texture-store-r8-bits";
+    const bool alternate_outputs = mode.rfind("texture-exact-alt-uint", 0) == 0;
+    const bool many_d16 = mode == "texture-exact-many-d16";
+    // texture-volume-native-sampled: the volume store, plus a 2x1 R32_FLOAT texture (a format a comparison sample
+    // reads) with a 1x1 second mip, whose shader resource view token is copied to table byte 32.
+    const bool sampled = mode == "texture-volume-native-sampled";
+    const bool zero_w = mode == "texture-volume-native-zero-w";
+    const bool native_inputs = mode == "texture-volume-native-inputs" || zero_w;
+    const bool volume = sampled || native_inputs || mode == "texture-volume" || mode == "texture-volume-bad-w" ||
+                        mode == "texture-exact-volume" || exact_uint_volume || mode == "texture-volume-atomic" ||
+                        mode == "texture-volume-atomic-bad-w";
+    const bool line = mode == "texture-line" || mode == "texture-line-bad-mip";
+    const UINT first_mip = volume || line ? 1 : 0;
+    const UINT height = line ? 1 : 8;
+    const bool fp32 = volume || line || mode == "texture-array" || mode == "texture-array-2d";
+    const bool atomic_uint = mode == "texture-store-atomic" || mode == "texture-volume-atomic" ||
+                             mode == "texture-volume-atomic-bad-w";
+    const UINT layers = many_d16 ? 9 : (volume || mode == "texture-array" || mode == "texture-array-d16" ||
+                                      mode == "texture-exact-array") ? 6 : 1;
+    const UINT subresources = volume ? 1 : layers;
+    const bool swapped = mode == "texture-store-mips-swapped";
+    const bool dual = swapped || mode == "texture-store-mips" || alternate_outputs;
+    const bool compact_uav = mode == "texture-store-compact-uav";
+    const UINT mips = dual ? 2 : 1;
+    const UINT pixel_bytes = r8_bits ? 1 : many_d16 ? 2 : exact ? (mode == "texture-exact-rg" ? 8 : 4) :
+        atomic_uint ? 4 : fp32 ? 16 : 8;
+    const UINT pitch = (std::max)(width * pixel_bytes, UINT{D3D12_TEXTURE_DATA_PITCH_ALIGNMENT});
+    const UINT slice_bytes = pitch * (height + (dual ? height / 2 : 0)), bytes = slice_bytes * layers;
+    const auto offset = [&](UINT layer, UINT mip) { return UINT64{layer} * slice_bytes + (mip ? pitch * height : 0); };
+    const auto word = [](const void* value) { return reinterpret_cast<StreamWord>(value); };
+    const auto make = [&](D3D12_HEAP_TYPE type, const D3D12_RESOURCE_DESC& desc, D3D12_RESOURCE_STATES state) {
+        return make_committed(device, type, desc, state);
+    };
+    const DXGI_FORMAT format = exact_uint_volume || alternate_outputs ? DXGI_FORMAT_R32_UINT :
+        r8_bits ? DXGI_FORMAT_R8_UINT :
+        many_d16 ? DXGI_FORMAT_R16_FLOAT :
+        mode == "texture-exact-r" ? DXGI_FORMAT_R32_FLOAT :
+        mode == "texture-exact-rg" ? DXGI_FORMAT_R32G32_FLOAT :
+        mode == "texture-exact-rgba" ? DXGI_FORMAT_R8G8B8A8_UNORM :
+        exact ? DXGI_FORMAT_R11G11B10_FLOAT :
+        atomic_uint ? DXGI_FORMAT_R32_UINT : fp32 ? DXGI_FORMAT_R32G32B32A32_FLOAT :
+        mode == "texture-store-uint" ? DXGI_FORMAT_R16G16B16A16_UINT : DXGI_FORMAT_R16G16B16A16_FLOAT;
+    if (exact || compact_uav || r8_bits) {
+        ComPtr<ID3D12Device> desktop;
+        D3D12_FEATURE_DATA_FORMAT_SUPPORT support{format};
+        if (FAILED(D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&desktop))) ||
+            FAILED(desktop->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &support, sizeof(support))) ||
+            !(support.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE) ||
+            (volume && !(support.Support1 & D3D12_FORMAT_SUPPORT1_TEXTURE3D))) {
+            std::printf("exact-width image store format %u unavailable\n", static_cast<unsigned>(format));
+            return 77;
+        }
+        if (compact_uav) {
+            D3D12_FEATURE_DATA_D3D12_OPTIONS options{};
+            D3D12_FEATURE_DATA_D3D12_OPTIONS1 wave{};
+            if (FAILED(desktop->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &options, sizeof(options))) ||
+                !options.TypedUAVLoadAdditionalFormats || !(support.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_LOAD)) {
+                std::printf("RGBA16_FLOAT typed UAV loads unavailable\n");
+                return 77;
+            }
+            if (FAILED(desktop->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1, &wave, sizeof(wave))) ||
+                !wave.WaveOps || wave.WaveLaneCountMin > 32 || wave.WaveLaneCountMax < 32) {
+                std::printf("32-lane compute waves unavailable\n");
+                return 77;
+            }
+        }
+    }
+    const auto dimension = volume ? D3D12_RESOURCE_DIMENSION_TEXTURE3D : line ? D3D12_RESOURCE_DIMENSION_TEXTURE1D :
+        D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    const D3D12_RESOURCE_DESC texture_desc{dimension, 0, width << first_mip, line ? 1 : height << first_mip,
+        static_cast<UINT16>(volume ? layers << first_mip : layers), static_cast<UINT16>(first_mip + mips), format,
+        {1, 0}, D3D12_TEXTURE_LAYOUT_UNKNOWN,
+        mode == "texture-store-denied" ? D3D12_RESOURCE_FLAG_NONE : D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS};
+    const D3D12_RESOURCE_DESC buffer_desc{D3D12_RESOURCE_DIMENSION_BUFFER, 0, bytes, 1, 1, 1, DXGI_FORMAT_UNKNOWN, {1, 0},
+        D3D12_TEXTURE_LAYOUT_ROW_MAJOR};
+    void* const texture = make(D3D12_HEAP_TYPE_DEFAULT, texture_desc, D3D12_RESOURCE_STATE_COMMON);
+    void* const upload = make(D3D12_HEAP_TYPE_UPLOAD, buffer_desc, D3D12_RESOURCE_STATE_GENERIC_READ);
+    void* const readback = make(D3D12_HEAP_TYPE_READBACK, buffer_desc, D3D12_RESOURCE_STATE_COPY_DEST);
+    void* memory = nullptr;
+    if (!texture || !upload || !readback || FAILED(static_cast<HRESULT>(invoke(upload, 8, 0, 0, word(&memory)))) || !memory) return 71;
+    if (r8_bits) {
+        std::memset(memory, 0xa5, bytes);
+    } else if (many_d16) {
+        for (UINT layer = 0; layer < layers; ++layer)
+            for (UINT y = 0; y < height; ++y) {
+                auto* row = reinterpret_cast<UINT16*>(static_cast<char*>(memory) + offset(layer, 0) + y * pitch);
+                for (UINT x = 0; x < width; ++x)
+                    row[x] = static_cast<UINT16>(0x5000 + (layer * height + y) * width + x);
+            }
+    } else if (exact) {
+        for (UINT layer = 0; layer < layers; ++layer)
+            for (UINT mip = 0; mip < mips; ++mip)
+                for (UINT y = 0; y < (height >> mip); ++y) {
+                    auto* row = reinterpret_cast<UINT*>(static_cast<char*>(memory) + offset(layer, mip) + y * pitch);
+                    const UINT row_words = (width >> mip) * pixel_bytes / sizeof(UINT);
+                    for (UINT x = 0; x < row_words; ++x)
+                        row[x] = 0x30000000u + mip * 0x400 + (layer * height + y) * row_words + x;
+                }
+    } else if (atomic_uint) {
+        for (UINT layer = 0; layer < layers; ++layer)
+            for (UINT y = 0; y < height; ++y) {
+                auto* row = reinterpret_cast<UINT*>(static_cast<char*>(memory) + offset(layer, 0) + y * pitch);
+                for (UINT x = 0; x < width; ++x)
+                    row[x] = 0x10f00000u + (layer * height + y) * width + x;
+            }
+    } else if (fp32) {
+        for (UINT layer = 0; layer < layers; ++layer)
+            for (UINT i = 0; i < slice_bytes / 4; ++i)
+                static_cast<UINT*>(memory)[layer * slice_bytes / 4 + i] = 0xbf000000u | (layer << 12) | i;
+    } else if (dual) {
+        for (UINT mip = 0; mip < mips; ++mip) {
+            const UINT row_halves = (width >> mip) * (pixel_bytes / sizeof(UINT16));
+            auto* start = reinterpret_cast<UINT16*>(static_cast<char*>(memory) + offset(0, mip));
+            for (UINT y = 0; y < (height >> mip); ++y)
+                for (UINT x = 0; x < row_halves; ++x)
+                    start[y * pitch / sizeof(UINT16) + x] =
+                        static_cast<UINT16>(0x5000 + 0x400 * mip + y * row_halves + x);
+        }
+    } else {
+        for (UINT i = 0; i < bytes / 2; ++i) static_cast<UINT16*>(memory)[i] = static_cast<UINT16>(0x5000 + i);
+    }
+    invoke(upload, 9, 0, 0);
+    constexpr StreamWord record_bytes = 32;
+    const StreamWord increment = invoke(device, 15, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    const UINT descriptor_count = many_d16 ? 2 + layers : alternate_outputs ? 6 : dual || compact_uav ? 5 : 4;
+    constexpr UINT compact_slot = 4;
+    // On wider heaps, reserve a separate region for the shader's packed guest table.
+    const UINT table_slot = increment == record_bytes ? 0 : descriptor_count;
+    const struct {
+        D3D12_DESCRIPTOR_HEAP_DESC desc;
+        UINT64 backing, bytes;
+    } heap_desc{{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, table_slot + descriptor_count, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE}, 0, 0};
+    void *heap = nullptr, *queue = nullptr, *allocator = nullptr, *list = nullptr, *fence = nullptr;
+    const D3D12_COMMAND_QUEUE_DESC queue_desc{};
+    const UINT list_desc[]{D3D12_COMMAND_LIST_TYPE_DIRECT, 2, 1, 0};
+    if (FAILED(static_cast<HRESULT>(invoke(device, 14, word(&heap_desc), word(&__uuidof(ID3D12DescriptorHeap)), word(&heap)))) ||
+        FAILED(static_cast<HRESULT>(invoke(device, 8, word(&queue_desc), word(&__uuidof(ID3D12CommandQueue)), word(&queue)))) ||
+        FAILED(static_cast<HRESULT>(invoke(device, 9, D3D12_COMMAND_LIST_TYPE_DIRECT, word(&__uuidof(ID3D12CommandAllocator)), word(&allocator)))) ||
+        FAILED(static_cast<HRESULT>(invoke(device, 73, word(list_desc), word(allocator), 0, word(&__uuidof(ID3D12GraphicsCommandList)), word(&list)))) ||
+        FAILED(static_cast<HRESULT>(invoke(device, 36, 0, 0, word(&__uuidof(ID3D12Fence)), word(&fence))))) return 72;
+    const StreamWord cpu = invoke(heap, 9), gpu = invoke(heap, 10);
+    if (!cpu || !gpu || increment < record_bytes) return 73;
+    const StreamWord table_cpu = cpu + table_slot * increment;
+    const StreamWord uav_handle = cpu + (compact_uav ? compact_slot : 2) * increment;
+    void* input_texture = nullptr;
+    if (alternate_outputs) {
+        constexpr UINT selector_words = 8;
+        auto* selector = static_cast<UINT*>(VirtualAlloc(nullptr, 0x10000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+        if (!selector) return 70;
+        selector[6] = mode == "texture-exact-alt-uint-zero" ? 0 : 0x80000001u;
+        const D3D12_RESOURCE_DESC input{D3D12_RESOURCE_DIMENSION_BUFFER, 0, selector_words * sizeof(UINT), 1, 1, 1,
+            DXGI_FORMAT_UNKNOWN, {1, 0}, D3D12_TEXTURE_LAYOUT_ROW_MAJOR};
+        void* placed = nullptr;
+        if (FAILED(static_cast<HRESULT>(invoke(device, 133, word(selector), word(&input), D3D12_RESOURCE_STATE_COMMON,
+                0, word(&__uuidof(ID3D12Resource)), word(&placed))))) return 71;
+        const auto address = reinterpret_cast<UINT64>(selector);
+        const UINT descriptor[4]{static_cast<UINT>(address), static_cast<UINT>(address >> 32) | (4u << 16), selector_words, 0};
+        std::memcpy(reinterpret_cast<void*>(table_cpu), descriptor, sizeof(descriptor));
+    }
+    if (native_inputs) {
+        // A hardware buffer descriptor in record 0 and a 2D SRV token in record 1.
+        auto* input = static_cast<UINT*>(VirtualAlloc(nullptr, 0x10000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+        if (!input) return 70;
+        input[0] = 0x3f200000u; // 0.625f, not a value the store fixture writes
+        void* placed = nullptr;
+        const D3D12_RESOURCE_DESC input_buffer{D3D12_RESOURCE_DIMENSION_BUFFER, 0, sizeof(UINT), 1, 1, 1,
+            DXGI_FORMAT_UNKNOWN, {1, 0}, D3D12_TEXTURE_LAYOUT_ROW_MAJOR};
+        if (FAILED(static_cast<HRESULT>(invoke(device, 133, word(input), word(&input_buffer), D3D12_RESOURCE_STATE_COMMON,
+                0, word(&__uuidof(ID3D12Resource)), word(&placed))))) return 71;
+        const auto address = reinterpret_cast<UINT64>(input);
+        const UINT descriptor[4] = {static_cast<UINT>(address), static_cast<UINT>(address >> 32) | (4u << 16), 1, 0};
+        std::memcpy(reinterpret_cast<void*>(table_cpu), descriptor, sizeof(descriptor));
+        const D3D12_RESOURCE_DESC input_desc{D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, 1, 1, 1, 1, format, {1, 0}};
+        input_texture = make(D3D12_HEAP_TYPE_DEFAULT, input_desc, D3D12_RESOURCE_STATE_COMMON);
+        if (!input_texture) return 71;
+        D3D12_SHADER_RESOURCE_VIEW_DESC input_view{format, D3D12_SRV_DIMENSION_TEXTURE2D,
+            D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING};
+        input_view.Texture2D.MipLevels = 1;
+        invoke(device, 18, word(input_texture), word(&input_view), cpu + 1 * increment);
+    }
+    D3D12_UNORDERED_ACCESS_VIEW_DESC view{format, D3D12_UAV_DIMENSION_TEXTURE2D};
+    if (volume) {
+        view.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE3D;
+        // At mip 1 the depth is six. The bad count fits only if the binder uses the base mip's depth.
+        const bool bad_w = mode == "texture-volume-bad-w" || mode == "texture-volume-atomic-bad-w";
+        view.Texture3D = {first_mip, 1, bad_w ? layers : ~0u};
+        if (zero_w) view.Texture3D.WSize = 0;
+    } else if (line) {
+        view.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE1D;
+        view.Texture1D.MipSlice = mode == "texture-line-bad-mip" ? first_mip + 1 : first_mip;
+    } else if (layers > 1) {
+        view.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY;
+        view.Texture2DArray = {0, 1, 4, 0}; // four selected slices, with untouched neighbors on both sides
+    } else {
+        view.Texture2D.MipSlice = swapped ? 1 : 0;
+    }
+    if (alternate_outputs) {
+        // Both arms describe the same two subresources through separate tokens.
+        // The malformed case duplicates RGB mip 0 but keeps both packed targets distinct.
+        for (UINT index = 0; index < 4; ++index) {
+            view.Texture2D.MipSlice = index == 1 && mode == "texture-exact-alt-uint-bad-alias" ? 0 : index % 2;
+            invoke(device, 19, word(texture), 0, word(&view), cpu + (2 + index) * increment);
+        }
+    } else if (many_d16) {
+        // Nine disjoint one-slice UAVs, with the first token at guest byte 64.
+        for (UINT layer = 0; layer < layers; ++layer) {
+            view.Texture2DArray = {0, layer, 1, 0};
+            invoke(device, 19, word(texture), 0, word(&view), cpu + (2 + layer) * increment);
+        }
+    } else if (mode != "texture-store-copied") {
+        invoke(device, 19, word(texture), 0, word(&view), uav_handle);
+    }
+    if (mode == "texture-store-copied") {
+        // The view is created at another handle and its token copied into this slot by memcpy, as a title does; a
+        // refused creation at this slot then keeps that copied token.
+        invoke(device, 19, word(texture), 0, word(&view), cpu);
+        std::memcpy(reinterpret_cast<void*>(uav_handle), reinterpret_cast<void*>(cpu), record_bytes);
+        D3D12_RESOURCE_DESC plain = texture_desc;
+        plain.Flags = D3D12_RESOURCE_FLAG_NONE;
+        void* const other = make(D3D12_HEAP_TYPE_DEFAULT, plain, D3D12_RESOURCE_STATE_COMMON);
+        if (!other) return 79;
+        invoke(device, 19, word(other), 0, word(&view), uav_handle);
+    } else if (mode == "texture-store-occupied") {
+        // A second creation at the same handle, over a texture without unordered access, is refused and leaves the first view.
+        D3D12_RESOURCE_DESC plain = texture_desc;
+        plain.Flags = D3D12_RESOURCE_FLAG_NONE;
+        void* const other = make(D3D12_HEAP_TYPE_DEFAULT, plain, D3D12_RESOURCE_STATE_COMMON);
+        if (!other) return 79;
+        invoke(device, 19, word(other), 0, word(&view), uav_handle);
+    }
+    if (dual && !alternate_outputs) {
+        view.Texture2D.MipSlice = swapped ? 0 : 1;
+        invoke(device, 19, word(texture), 0, word(&view), cpu + 4 * increment);
+    }
+    D3D12_SHADER_RESOURCE_VIEW_DESC read{format, D3D12_SRV_DIMENSION_TEXTURE2D, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING};
+    read.Texture2D.MipLevels = 1;
+    if (mode == "texture-store-self") invoke(device, 18, word(texture), word(&read), cpu);
+    if (sampled) {
+        const D3D12_RESOURCE_DESC input_desc{D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, 2, 1, 1, 2, DXGI_FORMAT_R32_FLOAT, {1, 0}};
+        input_texture = make(D3D12_HEAP_TYPE_DEFAULT, input_desc, D3D12_RESOURCE_STATE_COMMON);
+        if (!input_texture) return 71;
+        D3D12_SHADER_RESOURCE_VIEW_DESC input_view{DXGI_FORMAT_R32_FLOAT, D3D12_SRV_DIMENSION_TEXTURE2D,
+            D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING};
+        input_view.Texture2D.MipLevels = 2;
+        invoke(device, 18, word(input_texture), word(&input_view), cpu + increment);
+    }
+    if (table_slot) {
+        // Creation writes 32-byte tokens at the stride-aligned CPU handles. The translated
+        // Dispatch reads them from packed 32-byte records in the bound guest table.
+        const auto copy_token = [&](UINT slot) {
+            std::memcpy(reinterpret_cast<void*>(table_cpu + slot * record_bytes),
+                        reinterpret_cast<const void*>(cpu + slot * increment), record_bytes);
+        };
+        if (native_inputs || sampled) copy_token(1);
+        if (mode == "texture-store-self") copy_token(0);
+        if (!compact_uav)
+            for (UINT view_index = 0; view_index < (many_d16 ? layers : alternate_outputs ? 4 : 1); ++view_index)
+                copy_token(2 + view_index);
+        if (dual && !alternate_outputs) copy_token(4);
+    }
+    if (compact_uav) {
+        const UINT reference[8]{compact_slot};
+        std::memcpy(reinterpret_cast<void*>(table_cpu + 2 * record_bytes), reference, sizeof(reference));
+    }
+    const auto transfer = [&](void* buffer, bool to_texture) {
+        for (UINT layer = 0; layer < subresources; ++layer)
+            for (UINT mip = 0; mip < mips; ++mip) {
+                D3D12_TEXTURE_COPY_LOCATION image{static_cast<ID3D12Resource*>(texture), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+                image.SubresourceIndex = layer * texture_desc.MipLevels + first_mip + mip;
+                D3D12_TEXTURE_COPY_LOCATION rows{static_cast<ID3D12Resource*>(buffer), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
+                rows.PlacedFootprint = {offset(layer, mip), {format, width >> mip, height >> mip, volume ? layers : 1, pitch}};
+                invoke(list, 16, word(to_texture ? &image : &rows), 0, 0, 0, word(to_texture ? &rows : &image), 0);
+            }
+    };
+    const UINT constants[3] = {1, 2, 3};
+    if (FAILED(static_cast<HRESULT>(invoke(list, 139, word(allocator))))) return 74;
+    invoke(list, 32, 1, word(&heap));
+    // Mip 0 takes the first two sentinel words of the upload, mip 1 the word at byte 512 (word 128).
+    for (UINT mip = 0; input_texture && mip < (sampled ? 2u : 1u); ++mip) {
+        D3D12_TEXTURE_COPY_LOCATION input_image{static_cast<ID3D12Resource*>(input_texture),
+            D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+        input_image.SubresourceIndex = mip;
+        D3D12_TEXTURE_COPY_LOCATION input_source{static_cast<ID3D12Resource*>(upload),
+            D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
+        input_source.PlacedFootprint = sampled
+            ? D3D12_PLACED_SUBRESOURCE_FOOTPRINT{mip * 512u, {DXGI_FORMAT_R32_FLOAT, 2u >> mip, 1, 1, pitch}}
+            : D3D12_PLACED_SUBRESOURCE_FOOTPRINT{0, {format, 1, 1, 1, pitch}};
+        invoke(list, 16, word(&input_image), 0, 0, 0, word(&input_source), 0);
+    }
+    transfer(upload, true);
+    invoke(list, 25, word(slot67_pipeline));
+    invoke(list, 33, word(slot67_root));
+    invoke(list, 39, 0, 3, word(constants), 0);
+    invoke(list, 35, 1, gpu + table_slot * increment);
+    if (mode != "texture-store-none") invoke(list, 14, 2, 1, 1);
+    transfer(readback, false);
+    if (FAILED(static_cast<HRESULT>(invoke(list, 9)))) return 75;
+    invoke(queue, 10, 1, word(&list));
+    if (FAILED(static_cast<HRESULT>(invoke(queue, 14, word(fence), 1)))) return 76;
+    for (const ULONGLONG deadline = GetTickCount64() + 10000; invoke(fence, 8) < 1;) {
+        if (GetTickCount64() >= deadline) return 78;
+        Sleep(1);
+    }
+    x2w_d3d12_compute_census();
+    char path[MAX_PATH];
+    const DWORD n = GetEnvironmentVariableA("X2W_TEST_DISPATCH_OUT", path, MAX_PATH);
+    memory = nullptr;
+    if (!n || n >= MAX_PATH || FAILED(static_cast<HRESULT>(invoke(readback, 8, 0, 0, word(&memory)))) || !memory) return 2;
+    std::ofstream output(path, std::ios::binary);
+    for (UINT layer = 0; layer < layers; ++layer)
+        for (UINT mip = 0; mip < mips; ++mip)
+            for (UINT y = 0; y < (height >> mip); ++y)
+                output.write(static_cast<const char*>(memory) + offset(layer, mip) + y * pitch, (width >> mip) * pixel_bytes);
+    invoke(readback, 9, 0, 0);
+    return output ? 0 : 2;
+}
+
+// A compute program that reads the directly indexed sampler heap (#3076, tests/startup_compute_sampler_heap_check.py)
+// through the stand-in's own list. The root is the guest's: one descriptor table at parameter 0, with flags that index
+// both descriptor heaps. Table byte 0 holds the shader resource view token of a committed 4x4 R32G32B32A32_FLOAT texture
+// (the floats of X2W_TEST_SAMPLER_TEXTURE, copied by CopyTextureRegion, list slot 16), byte 32 the hardware descriptor of a
+// placed 128-word output buffer that aliases this process's memory. The title's sampler heap has one 16-byte entry per
+// 16 bytes of X2W_TEST_SAMPLER_HEAP, descriptor words as the title writes them (a shader-visible heap with title memory,
+// device slot 14). sampler-heap sets the view heap and the sampler heap (list slot 32) and records Dispatch(1, 1, 1);
+// sampler-heap-views-only sets the view heap alone. The 128 output words go to X2W_TEST_DISPATCH_OUT.
+static int sampler_heap_slot67(void* device, const std::string& mode)
+{
+    constexpr UINT words = 128, texture_bytes = 4 * 4 * 16, pitch = D3D12_TEXTURE_DATA_PITCH_ALIGNMENT;
+    const auto word = [](const void* value) { return reinterpret_cast<StreamWord>(value); };
+    const auto read_env = [](const char* variable, std::vector<char>& bytes) {
+        char path[MAX_PATH];
+        const DWORD n = GetEnvironmentVariableA(variable, path, MAX_PATH);
+        if (!n || n >= MAX_PATH) return false;
+        std::ifstream file(path, std::ios::binary);
+        bytes.assign(std::istreambuf_iterator<char>(file), {});
+        return !bytes.empty();
+    };
+    std::vector<char> entry_bytes, floats;
+    if (!read_env("X2W_TEST_SAMPLER_HEAP", entry_bytes) || entry_bytes.size() % 16 ||
+        !read_env("X2W_TEST_SAMPLER_TEXTURE", floats) || floats.size() != texture_bytes) return 2;
+    const UINT entries = static_cast<UINT>(entry_bytes.size() / 16);
+    const bool views_only = mode == "sampler-heap-views-only";
+
+    auto* const memory = static_cast<UINT*>(VirtualAlloc(nullptr, 0x10000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    if (!memory) return 70;
+    std::fill_n(memory, words, 0x69696969u);
+    const D3D12_RESOURCE_DESC output_desc{D3D12_RESOURCE_DIMENSION_BUFFER, 0, words * sizeof(UINT), 1, 1, 1, DXGI_FORMAT_UNKNOWN,
+        {1, 0}, D3D12_TEXTURE_LAYOUT_ROW_MAJOR, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS};
+    void* placed = nullptr;
+    if (FAILED(static_cast<HRESULT>(invoke(device, 133, word(memory), word(&output_desc), D3D12_RESOURCE_STATE_COMMON, 0,
+            word(&__uuidof(ID3D12Resource)), word(&placed)))) || !placed) return 71;
+    const UINT64 address = reinterpret_cast<UINT64>(memory);
+    const UINT output_descriptor[4] = {static_cast<UINT>(address), static_cast<UINT>(address >> 32) | (4u << 16), words, 0};
+
+    constexpr DXGI_FORMAT format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+    const D3D12_RESOURCE_DESC texture_desc{D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, 4, 4, 1, 1, format, {1, 0}};
+    const D3D12_RESOURCE_DESC upload_desc{D3D12_RESOURCE_DIMENSION_BUFFER, 0, pitch * 4, 1, 1, 1, DXGI_FORMAT_UNKNOWN, {1, 0},
+        D3D12_TEXTURE_LAYOUT_ROW_MAJOR};
+    void* const texture = make_committed(device, D3D12_HEAP_TYPE_DEFAULT, texture_desc, D3D12_RESOURCE_STATE_COMMON);
+    void* const upload = make_committed(device, D3D12_HEAP_TYPE_UPLOAD, upload_desc, D3D12_RESOURCE_STATE_GENERIC_READ);
+    void* mapped = nullptr;
+    if (!texture || !upload || FAILED(static_cast<HRESULT>(invoke(upload, 8, 0, 0, word(&mapped)))) || !mapped) return 80;
+    for (UINT row = 0; row < 4; ++row)
+        std::memcpy(static_cast<char*>(mapped) + row * pitch, floats.data() + row * 64, 64);
+    invoke(upload, 9, 0, 0);
+
+    // The title's sampler heap: title memory the words are written into, and a shader-visible heap of that size.
+    void* sampler_heap = nullptr;
+    if (!views_only) {
+        auto* const backing = static_cast<unsigned char*>(
+            VirtualAlloc(nullptr, entry_bytes.size(), MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+        if (!backing) return 70;
+        std::memcpy(backing, entry_bytes.data(), entry_bytes.size());
+        const struct {
+            D3D12_DESCRIPTOR_HEAP_DESC desc;
+            UINT64 address, bytes;
+        } sampler_desc{{D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, entries, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE},
+                       reinterpret_cast<UINT64>(backing), entry_bytes.size()};
+        if (FAILED(static_cast<HRESULT>(invoke(device, 14, word(&sampler_desc), word(&__uuidof(ID3D12DescriptorHeap)),
+                                               word(&sampler_heap)))) || !sampler_heap) return 72;
+    }
+
+    constexpr StreamWord record_bytes = 32;
+    const StreamWord increment = invoke(device, 15, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    const UINT descriptor_count = 2;
+    // On wider heaps, a separate region holds the shader's packed 32-byte records.
+    const UINT table_slot = increment == record_bytes ? 0 : descriptor_count;
+    const struct {
+        D3D12_DESCRIPTOR_HEAP_DESC desc;
+        UINT64 backing, bytes;
+    } heap_desc{{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, table_slot + descriptor_count, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE}, 0, 0};
+    void *heap = nullptr, *queue = nullptr, *allocator = nullptr, *list = nullptr, *fence = nullptr;
+    const D3D12_COMMAND_QUEUE_DESC queue_desc{};
+    const UINT list_desc[]{D3D12_COMMAND_LIST_TYPE_DIRECT, 2, 1, 0};
+    if (FAILED(static_cast<HRESULT>(invoke(device, 14, word(&heap_desc), word(&__uuidof(ID3D12DescriptorHeap)), word(&heap)))) ||
+        FAILED(static_cast<HRESULT>(invoke(device, 8, word(&queue_desc), word(&__uuidof(ID3D12CommandQueue)), word(&queue)))) ||
+        FAILED(static_cast<HRESULT>(invoke(device, 9, D3D12_COMMAND_LIST_TYPE_DIRECT, word(&__uuidof(ID3D12CommandAllocator)), word(&allocator)))) ||
+        FAILED(static_cast<HRESULT>(invoke(device, 73, word(list_desc), word(allocator), 0, word(&__uuidof(ID3D12GraphicsCommandList)), word(&list)))) ||
+        FAILED(static_cast<HRESULT>(invoke(device, 36, 0, 0, word(&__uuidof(ID3D12Fence)), word(&fence))))) return 72;
+    const StreamWord cpu = invoke(heap, 9), gpu = invoke(heap, 10);
+    if (!cpu || !gpu || increment < record_bytes) return 73;
+    const StreamWord table_cpu = cpu + table_slot * increment;
+    D3D12_SHADER_RESOURCE_VIEW_DESC view{format, D3D12_SRV_DIMENSION_TEXTURE2D, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING};
+    view.Texture2D.MipLevels = 1;
+    invoke(device, 18, word(texture), word(&view), cpu);
+    if (table_slot) std::memcpy(reinterpret_cast<void*>(table_cpu), reinterpret_cast<const void*>(cpu), record_bytes);
+    std::memcpy(reinterpret_cast<void*>(table_cpu + record_bytes), output_descriptor, sizeof(output_descriptor));
+
+    if (FAILED(static_cast<HRESULT>(invoke(list, 139, word(allocator))))) return 74;
+    void* heaps[2] = {heap, sampler_heap};
+    invoke(list, 32, views_only ? 1 : 2, word(heaps));
+    D3D12_TEXTURE_COPY_LOCATION image{static_cast<ID3D12Resource*>(texture), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+    D3D12_TEXTURE_COPY_LOCATION source{static_cast<ID3D12Resource*>(upload), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
+    source.PlacedFootprint = {0, {format, 4, 4, 1, pitch}};
+    invoke(list, 16, word(&image), 0, 0, 0, word(&source), 0);
+    invoke(list, 25, word(slot67_pipeline));
+    invoke(list, 33, word(slot67_root));
+    invoke(list, 35, 0, gpu + table_slot * increment);
+    invoke(list, 14, 1, 1, 1);
+    if (FAILED(static_cast<HRESULT>(invoke(list, 9)))) return 75;
+    invoke(queue, 10, 1, word(&list));
+    if (FAILED(static_cast<HRESULT>(invoke(queue, 14, word(fence), 1)))) return 76;
+    for (const ULONGLONG deadline = GetTickCount64() + 10000; invoke(fence, 8) < 1;) {
+        if (GetTickCount64() >= deadline) return 78;
+        Sleep(1);
+    }
+    x2w_d3d12_compute_census();
+    char path[MAX_PATH];
+    const DWORD n = GetEnvironmentVariableA("X2W_TEST_DISPATCH_OUT", path, MAX_PATH);
+    if (!n || n >= MAX_PATH) return 2;
+    std::ofstream output(path, std::ios::binary);
+    output.write(reinterpret_cast<const char*>(memory), words * sizeof(UINT));
+    return output ? 0 : 2;
+}
+
+static bool create_slot67(void* device, const char* code_path, const char* data_path, const char* state_path, const char* mode)
+{
+    std::ifstream code_file(code_path, std::ios::binary), data_file(data_path, std::ios::binary), state_file(state_path, std::ios::binary);
+    std::vector<char> code{std::istreambuf_iterator<char>(code_file), {}};
+    std::vector<char> data{std::istreambuf_iterator<char>(data_file), {}};
+    std::vector<char> state{std::istreambuf_iterator<char>(state_file), {}};
+    if (code.empty() || data.empty() || state.empty() || !stream_root_signature()) return false;
+    void* root = stream_root_signature();
+    slot67_other_root = root;
+    char root_path[MAX_PATH];
+    const DWORD n = GetEnvironmentVariableA("X2W_TEST_COMPUTE_ROOT", root_path, MAX_PATH);
+    if (n && n < MAX_PATH) {
+        std::ifstream file(root_path, std::ios::binary);
+        const std::vector<char> blob{std::istreambuf_iterator<char>(file), {}};
+        using CreateRoot = HRESULT (WINAPI*)(void*, UINT, const void*, SIZE_T, REFIID, void**);
+        if (blob.empty() || FAILED(reinterpret_cast<CreateRoot>((*static_cast<void***>(device))[16])(
+                device, 0, blob.data(), blob.size(), __uuidof(ID3D12RootSignature), &root))) return false;
+    }
+    // Two pages: the first readable, the second PAGE_NOACCESS.
+    auto* pages = static_cast<unsigned char*>(VirtualAlloc(nullptr, 0x2000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    DWORD old = 0;
+    if (!pages || !VirtualProtect(pages + 0x1000, 0x1000, PAGE_NOACCESS, &old)) return false;
+    unsigned char* guard = pages + 0x1000;
+    const std::string m(mode);
+    if (m == "code-limit" || m == "code-over") code.resize((1u << 20) + (m == "code-over"));
+    if (m == "state-limit" || m == "state-over") state.resize(0x1000 + (m == "state-over"));
+    std::vector<char> state_b{char(0xcd), char(0xab), 0x34, 0x12, 0, 0, char(0xff), char(0xff), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    if (m == "data-limit" || m == "data-over") data.resize((1u << 20) + (m == "data-over"));
+    if (m == "stateb-limit" || m == "stateb-over") state_b.resize(0x1000 + (m == "stateb-over"));
+    if (m == "data-pointer") {  // the first qword of the data blob points at state block A
+        const UINT64 address = reinterpret_cast<UINT64>(state.data());
+        if (data.size() < sizeof(address)) return false;
+        std::memcpy(data.data(), &address, sizeof(address));
+    }
+    alignas(8) unsigned char desc[0x300]{};
+    UINT64 words[12] = {reinterpret_cast<UINT64>(root), reinterpret_cast<UINT64>(state.data()), state.size(),
+                        reinterpret_cast<UINT64>(state_b.data()), state_b.size(),
+                        reinterpret_cast<UINT64>(code.data()), code.size(), reinterpret_cast<UINT64>(data.data()), data.size(),
+                        reinterpret_cast<UINT64>(state.data()), reinterpret_cast<UINT64>(desc), 0xb};
+    if (m == "code-zero") words[6] = 0;
+    if (m == "data-zero") words[8] = 0;
+    if (m == "no-root") words[0] = 0;
+    if (m == "code-unreadable") words[5] = reinterpret_cast<UINT64>(guard);
+    if (m == "state-unreadable") words[1] = reinterpret_cast<UINT64>(guard);
+    if (m == "data-unreadable") words[7] = reinterpret_cast<UINT64>(guard);
+    if (m == "stateb-unreadable") words[3] = reinterpret_cast<UINT64>(guard);
+    if (m == "code-past-end") {
+        std::memcpy(guard - code.size(), code.data(), code.size());
+        words[5] = reinterpret_cast<UINT64>(guard - code.size());
+        words[6] = code.size() + 1;
+    }
+    std::memcpy(desc, words, sizeof(words));
+    const void* where = desc;
+    if (m == "desc-unreadable") where = guard;
+    using Create = HRESULT (WINAPI*)(void*, const void*, REFIID, void**);
+    auto create = [&](const void* d) {
+        void* pipeline = nullptr;
+        const bool created = SUCCEEDED(reinterpret_cast<Create>((*static_cast<void***>(device))[67])(device, d, __uuidof(ID3D12PipelineState), &pipeline)) &&
+               pipeline;
+        slot67_pipeline = pipeline;
+        slot67_root = root;
+        return created;
+    };
+    if (m == "dispatch-native-totals-refusals") {
+        if (state.size() != 28) return false;
+        for (std::size_t i = 0; i < native_refusal_pipelines.size(); ++i) {
+            // Vary the plain descriptor word so each Dispatch tries native translation for a fresh key.
+            words[11] = i;
+            words[2] = state.size() - (i % 2 ? 4 : 0);
+            std::memcpy(desc, words, sizeof(words));
+            if (!create(desc)) return false;
+            native_refusal_pipelines[i] = slot67_pipeline;
+        }
+        return true;
+    }
+    if (m == "order") {
+        if (!create(desc)) return false;
+        UINT64 refused[12];
+        std::memcpy(refused, words, sizeof(refused));
+        refused[0] = 0;
+        if (!create(refused)) return false;
+        std::vector<char> other(data);
+        other[0] ^= 1;
+        words[7] = reinterpret_cast<UINT64>(other.data());
+        std::memcpy(desc, words, sizeof(words));
+        return create(desc);
+    }
+    for (int i = 0; i < (m == "valid" ? 2 : 1); ++i)
+        if (!create(where)) return false;
+    return true;
+}
+
+static int texture_uint_variant_lane(IDXGIAdapter* adapter, void* device, const char* code, const char* data,
+                                    const char* state, const char* mode, const char* unrelated)
+{
+    const auto done = dispatch_test_event(L"X2W_TEST_NATIVE_COMPUTE_DONE");
+    if (!done || !create_slot67(device, code, data, state, mode)) return 10;
+    if (WaitForSingleObject(done.get(), 20000) != WAIT_OBJECT_0 || !ResetEvent(done.get())) {
+        std::fputs("R32_UINT fixture base translation did not finish\n", stderr);
+        return 86;
+    }
+
+    const auto entered = dispatch_test_event(L"X2W_TEST_NATIVE_COMPUTE_ENTERED");
+    const auto gate = dispatch_test_event(L"X2W_TEST_NATIVE_COMPUTE_GATE");
+    if (!entered || !gate) return 86;
+    auto* const variant_pipeline = slot67_pipeline;
+    auto* const variant_root = slot67_root;
+    const bool created = create_slot67(device, unrelated, data, state, mode);
+    slot67_pipeline = variant_pipeline;
+    slot67_root = variant_root;
+    const bool gated = created && WaitForSingleObject(entered.get(), 20000) == WAIT_OBJECT_0;
+    const int result = gated ? texture_slot67(adapter, device, mode) : 86;
+    const bool readback_while_gated = gated && WaitForSingleObject(done.get(), 0) == WAIT_TIMEOUT;
+    const bool released = SetEvent(gate.get());
+    if (!readback_while_gated) std::fputs("unrelated base translation was not gated through R32_UINT readback\n", stderr);
+    if (!readback_while_gated || !released || WaitForSingleObject(done.get(), 20000) != WAIT_OBJECT_0) return 86;
+    if (result == 0) std::puts("R32_UINT readback finished while the unrelated base translation was gated");
+    return result;
+}
+
+int main(int argc, char** argv)
+{
+    if (argc != 4 && (argc < 6 || argc > 9) && argc != 10) return 2;
+    if (argc == 9 && std::strcmp(argv[4], "slot67") != 0) return 2;
+    const bool draw = argc != 4;
+    StartupBc7Input bc7{};
+    if (argc == 10) {
+        bc7 = {argv[6], static_cast<UINT>(std::strtoul(argv[7], nullptr, 10)),
+               static_cast<UINT>(std::strtoul(argv[8], nullptr, 10)),
+               std::strcmp(argv[9], "tiled") == 0};
+        bc7.small4k = std::strcmp(argv[9], "small4k") == 0;
+        if (bc7.small4k ? bc7.width != 32 || bc7.height != 32
+                        : (bc7.width != 64 || bc7.height != 64) && (bc7.width != 81 || bc7.height != 69) &&
+                          (bc7.width != 512 || bc7.height != 256)) return 2;
+        if (std::strncmp(argv[9], "packed:", 7) == 0) bc7.packed = argv[9] + 7;
+        else if (bc7.small4k) {}
+        else if (std::strcmp(argv[9], "display64k") == 0) bc7.display64k = true;
+        else if (!bc7.tiled && std::strcmp(argv[9], "linear") != 0) return 2;
+    }
+    ComPtr<IDXGIAdapter> adapter;
+    void* device = nullptr;
+    void* pso = nullptr;
+    const bool hardware = (draw && std::strcmp(argv[4], "hardware") == 0) ||
+                          GetEnvironmentVariableW(L"X2W_TEST_DISPATCH_HARDWARE", nullptr, 0) != 0;
+    const bool position_texture = GetEnvironmentVariableW(L"X2W_TEST_SLOT57_POSITION_TEXTURE", nullptr, 0) != 0;
+    const bool textured = position_texture || bc7.blocks != nullptr || GetEnvironmentVariableW(L"X2W_TEST_D16_SRV", nullptr, 0) != 0 ||
+                          GetEnvironmentVariableW(L"X2W_TEST_FORMATTED_BUFFER", nullptr, 0) != 0 ||
+                          GetEnvironmentVariableW(L"X2W_TEST_FORMATTED_VIEW", nullptr, 0) != 0 ||
+                          GetEnvironmentVariableW(L"X2W_TEST_JOINED_TABLE", nullptr, 0) != 0 ||
+                          GetEnvironmentVariableW(L"X2W_TEST_COPIED_VERTEX_SRV_PAIR", nullptr, 0) != 0 ||
+                          GetEnvironmentVariableW(L"X2W_TEST_PIXEL_UAV", nullptr, 0) != 0;
+    if (const int rc = prepare_stream_pipeline(argv[1], argv[2], argv[3], hardware, textured,
+                                                adapter, device, pso)) return rc;
+    // <vs> <ps> <root> slot67 <code> <data> <state> [case]: WARP device and root only, then slot-67 creations.
+    if (argc == 9 && std::strcmp(argv[4], "slot67") == 0 && std::strncmp(argv[8], "dispatch", 8) == 0) {
+        if (!create_slot67(device, argv[5], argv[6], argv[7], argv[8])) return 10;
+        if (std::strcmp(argv[8], "dispatch-uav16") == 0) return dispatch_uav16(device);
+        if (std::strcmp(argv[8], "dispatch-native-worker") == 0) return dispatch_native_worker(adapter.Get(), device);
+        if (std::strcmp(argv[8], "dispatch-published-lock") == 0) return dispatch_published_lock(adapter.Get(), device);
+        if (std::strcmp(argv[8], "dispatch-published-native") == 0) return dispatch_published_native(adapter.Get(), device);
+        if (std::strcmp(argv[8], "dispatch-published-concurrent") == 0)
+            return dispatch_published_concurrent(adapter.Get(), device);
+        if (std::strcmp(argv[8], "dispatch-retry") == 0) {
+            if (int rc = dispatch_slot67(adapter.Get(), device, "dispatch")) return rc;
+            std::puts("first slot 67 Dispatch fenced");
+            std::fflush(stdout);
+            if (std::getchar() != '\n') return 2;
+        }
+        return dispatch_slot67(adapter.Get(), device, argv[8]);
+    }
+    if (argc == 9 && std::strcmp(argv[4], "slot67") == 0 && std::strncmp(argv[8], "texture", 7) == 0) {
+        if (std::strcmp(argv[8], "texture-exact-uint-volume") == 0) {
+            char unrelated[MAX_PATH];
+            const DWORD length = GetEnvironmentVariableA("X2W_TEST_UINT_VARIANT_BASE_PROGRAM", unrelated, MAX_PATH);
+            if (length >= MAX_PATH) return 2;
+            if (length)
+                return texture_uint_variant_lane(adapter.Get(), device, argv[5], argv[6], argv[7], argv[8], unrelated);
+        }
+        return create_slot67(device, argv[5], argv[6], argv[7], argv[8]) ? texture_slot67(adapter.Get(), device, argv[8]) : 10;
+    }
+    if (argc == 9 && std::strcmp(argv[4], "slot67") == 0 && std::strcmp(argv[8], "sampler-heap-probe") == 0) {
+        Microsoft::WRL::ComPtr<ID3D12Device> desktop;
+        if (FAILED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&desktop)))) return 77;
+        D3D12_FEATURE_DATA_SHADER_MODEL model{D3D_SHADER_MODEL_6_6};
+        D3D12_FEATURE_DATA_D3D12_OPTIONS options{};
+        if (FAILED(desktop->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &model, sizeof(model))) ||
+            model.HighestShaderModel < D3D_SHADER_MODEL_6_6 ||
+            FAILED(desktop->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &options, sizeof(options))) ||
+            options.ResourceBindingTier < D3D12_RESOURCE_BINDING_TIER_3) {
+            std::printf("adapter lacks shader model 6.6 or resource binding tier 3 (tier %d)\n",
+                        static_cast<int>(options.ResourceBindingTier));
+            return 77;
+        }
+        return 0;
+    }
+    if (argc == 9 && std::strcmp(argv[4], "slot67") == 0 && std::strncmp(argv[8], "sampler-heap", 12) == 0)
+        return create_slot67(device, argv[5], argv[6], argv[7], argv[8]) ? sampler_heap_slot67(device, argv[8]) : 10;
+    if ((argc == 8 || argc == 9) && std::strcmp(argv[4], "slot67") == 0)
+        return create_slot67(device, argv[5], argv[6], argv[7], argc == 9 ? argv[8] : "valid") ? 0 : 10;
+    if (GetEnvironmentVariableW(L"X2W_TEST_TRUNCATED_ONLY", nullptr, 0)) return 0;
+    if (argc == 4) return 0;
+    DXGI_FORMAT format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    UINT export_word = 0;
+    bool two_targets = false;
+    if (argc == 7 && std::strncmp(argv[6], "indirect-", 9) == 0) {
+        // A pipeline used only through slot 61. slot57-draw: three refused Draw calls; slot57-bound: bound, no call;
+        // slot57-dispatch: one refused Dispatch call; desktop-draw: a desktop pipeline and one refused Draw call.
+        const std::string mode(argv[6] + 9);
+        if (mode == "desktop-draw") pso = desktop_pipeline(device);
+        else if (mode == "slot57-draw" || mode == "slot57-bound" || mode == "slot57-dispatch") {
+            if (!create_slot57(device, argv[1], argv[2], argv[3], "", pso)) return 10;
+        } else return 2;
+        if (!pso) return 10;
+        const int calls = mode == "slot57-draw" ? 3 : mode == "slot57-bound" ? 0 : 1;
+        return bind_and_execute_indirect(device, pso, mode == "slot57-dispatch", calls) ? 0 : 11;
+    }
+    if (argc == 8 && std::strncmp(argv[6], "slot57", 6) == 0) {
+        // The same shaders and root through device slot 57, with the given words in state block A.
+        // "slot57-mrt" binds a second RGBA8 target.
+        two_targets = std::strcmp(argv[6], "slot57-mrt") == 0;
+        if (!two_targets && std::strcmp(argv[6], "slot57") != 0) return 2;
+        if (!create_slot57(device, argv[1], argv[2], argv[3], argv[7], pso,
+                           position_texture ? stream_root_signature() : nullptr)) return 10;
+    } else if (argc == 7 && !std::isdigit(static_cast<unsigned char>(argv[6][0]))) {
+        const std::string mode(argv[6]);
+        if (mode != "parent-a8" && mode != "child-a8" && mode != "child-r8") return 2;
+        if (!derive(device, pso, mode != "parent-a8")) return 10;
+        format = mode == "child-r8" ? DXGI_FORMAT_R8_UNORM : DXGI_FORMAT_A8_UNORM;
+    } else if (argc == 7 || argc == 8) {
+        // A render-target format for the translated MRT export, and an optional root constant.
+        format = static_cast<DXGI_FORMAT>(std::strtoul(argv[6], nullptr, 10));
+        StreamMrtFormat mrt{};
+        if (!stream_mrt_format(format, mrt)) return 2;
+        if (argc == 8) export_word = static_cast<UINT>(std::strtoul(argv[7], nullptr, 0));
+    }
+    wchar_t manifest[MAX_PATH];
+    const DWORD length = GetEnvironmentVariableW(L"X2W_TEST_PUBLISH_MANIFEST", manifest, MAX_PATH);
+    if (length && length < MAX_PATH) {
+        const std::string first = std::string(argv[5]) + ".first";
+        if (const int rc = check_stream_draw(adapter.Get(), device, pso, first.c_str(), nullptr, format)) return rc;
+        if (!MoveFileW((std::wstring(manifest) + L".pending").c_str(), manifest)) return 61;
+        Sleep(1100);
+    }
+    if (GetEnvironmentVariableW(L"X2W_TEST_DRAW_TWICE", nullptr, 0)) {
+        const std::string first = std::string(argv[5]) + ".first";
+        if (const int rc = check_stream_draw(adapter.Get(), device, pso, first.c_str(), nullptr, format)) return rc;
+        return check_stream_draw(adapter.Get(), device, pso, argv[5], nullptr, format);
+    }
+    if (GetEnvironmentVariableW(L"X2W_TEST_PLACED_VERTEX", nullptr, 0)) {
+        extern void release_placed_vertices(bool);
+        const std::string first = std::string(argv[5]) + ".first";
+        if (const int rc = check_stream_draw(adapter.Get(), device, pso, first.c_str(), nullptr, format)) return rc;
+        // GPU fence and readback are complete before the high range is released.
+        release_placed_vertices(false);
+        const int rc = check_stream_draw(adapter.Get(), device, pso, argv[5], nullptr, format);
+        release_placed_vertices(true);
+        return rc;
+    }
+    const int result = check_stream_draw(adapter.Get(), device, pso, argv[5], bc7.blocks ? &bc7 : nullptr, format,
+                                         export_word, two_targets);
+    if (!result && std::getenv("X2W_TEST_HOST_PSO_CHECKPOINT")) Sleep(2500);
+    return result;
+}

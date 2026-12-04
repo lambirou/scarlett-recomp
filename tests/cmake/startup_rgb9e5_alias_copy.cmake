@@ -1,0 +1,8 @@
+add_executable(startup_rgb9e5_alias_copy tests/startup_rgb9e5_alias_copy.cpp tests/desktop_gpu.cpp)
+target_compile_features(startup_rgb9e5_alias_copy PRIVATE cxx_std_17)
+target_include_directories(startup_rgb9e5_alias_copy PRIVATE src)
+target_link_libraries(startup_rgb9e5_alias_copy PRIVATE d3d12 dxgi d3dcompiler)
+
+add_test(NAME startup_rgb9e5_alias_copy_warp COMMAND startup_rgb9e5_alias_copy)
+add_test(NAME startup_rgb9e5_alias_copy_hardware COMMAND startup_rgb9e5_alias_copy hardware)
+set_tests_properties(startup_rgb9e5_alias_copy_warp startup_rgb9e5_alias_copy_hardware PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)

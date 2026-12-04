@@ -1,0 +1,25 @@
+EXPORTS
+    blend_ss
+    blend_sd
+    convert
+    from_int
+    classify_ss
+    classify_sd
+    round_trip
+    zero_xorps
+    zero_pxor
+    zero_xorpd
+    probe_ss
+    neg_jcc
+    setcc_mix
+    cmovcc_mix
+    min_ss
+    max_ss
+    min_sd
+    max_sd
+    root_ss
+    root_sd
+    root_const_ss
+    root_const_sd
+    round_cvt
+    movq_gpr

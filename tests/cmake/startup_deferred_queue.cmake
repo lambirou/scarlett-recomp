@@ -1,0 +1,8 @@
+find_package(Threads REQUIRED)
+add_executable(startup_deferred_queue tests/startup_deferred_queue.cpp)
+target_include_directories(startup_deferred_queue PRIVATE src)
+target_compile_features(startup_deferred_queue PRIVATE cxx_std_17)
+target_link_libraries(startup_deferred_queue PRIVATE Threads::Threads)
+
+add_test(NAME startup_deferred_queue COMMAND startup_deferred_queue)
+set_tests_properties(startup_deferred_queue PROPERTIES TIMEOUT 10)

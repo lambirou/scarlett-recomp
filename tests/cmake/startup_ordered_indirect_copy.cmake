@@ -1,0 +1,4 @@
+add_executable(startup_ordered_indirect_copy tests/startup_ordered_indirect_copy.cpp)
+target_include_directories(startup_ordered_indirect_copy PRIVATE src)
+target_compile_features(startup_ordered_indirect_copy PRIVATE cxx_std_17)
+add_test(NAME startup_ordered_indirect_copy COMMAND startup_ordered_indirect_copy)

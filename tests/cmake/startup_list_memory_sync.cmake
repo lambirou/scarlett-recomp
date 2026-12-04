@@ -1,0 +1,34 @@
+add_executable(startup_list_memory_sync tests/startup_list_memory_sync.cpp)
+target_include_directories(startup_list_memory_sync PRIVATE src)
+target_compile_features(startup_list_memory_sync PRIVATE cxx_std_17)
+target_link_libraries(startup_list_memory_sync PRIVATE d3d12_xs_shim xmem_shim d3d12 dxgi)
+
+add_test(NAME startup_list_memory_sync_comparison COMMAND startup_list_memory_sync)
+add_test(NAME startup_list_memory_sync_warp COMMAND startup_list_memory_sync warp)
+add_test(NAME startup_list_memory_sync_refresh_warp COMMAND startup_list_memory_sync warp refresh)
+add_test(NAME startup_list_memory_sync_stale_guard_warp COMMAND startup_list_memory_sync warp stale-guard)
+add_test(NAME startup_list_memory_sync_remap_guard_warp COMMAND startup_list_memory_sync warp remap-guard)
+add_test(NAME startup_list_memory_sync_removed_fence_warp COMMAND startup_list_memory_sync warp remove-fence)
+add_test(NAME startup_list_memory_sync_late_refresh_warp COMMAND startup_list_memory_sync warp late-refresh)
+add_test(NAME startup_list_memory_sync_late_refresh_remap_warp COMMAND startup_list_memory_sync warp remap-guard)
+add_test(NAME startup_list_memory_sync_late_refresh_prefix_warp COMMAND startup_list_memory_sync warp late-refresh-prefix)
+add_test(NAME startup_list_memory_sync_late_refresh_readvance_warp
+    COMMAND startup_list_memory_sync warp late-refresh-readvance)
+add_test(NAME startup_list_memory_sync_late_refresh_rewrite_warp
+    COMMAND startup_list_memory_sync warp late-refresh-rewrite)
+add_test(NAME startup_list_memory_sync_late_refresh_window_growth_warp
+    COMMAND startup_list_memory_sync warp late-refresh-window-growth)
+set_tests_properties(startup_list_memory_sync_late_refresh_window_growth_warp PROPERTIES TIMEOUT 30 SKIP_RETURN_CODE 77
+    ENVIRONMENT "X2W_XMEM_SHARED_VIEWS=1")
+set_tests_properties(startup_list_memory_sync_removed_fence_warp PROPERTIES TIMEOUT 30 SKIP_RETURN_CODE 77
+    ENVIRONMENT "X2W_D3D12_PERMISSIVE=1;X2W_D3D12_RENDER=1;X2W_D3D12_LIST_NOOP=1;X2W_D3D12_LIST_MEMORY_SYNC=1")
+set_tests_properties(startup_list_memory_sync_warp PROPERTIES TIMEOUT 30 SKIP_RETURN_CODE 77
+    ENVIRONMENT "X2W_D3D12_PERMISSIVE=1;X2W_D3D12_RENDER=1;X2W_D3D12_LIST_NOOP=1;X2W_D3D12_LIST_MEMORY_SYNC=1")
+set_tests_properties(startup_list_memory_sync_refresh_warp startup_list_memory_sync_stale_guard_warp
+    startup_list_memory_sync_remap_guard_warp PROPERTIES TIMEOUT 30 SKIP_RETURN_CODE 77
+    ENVIRONMENT "X2W_D3D12_PERMISSIVE=1;X2W_D3D12_RENDER=1;X2W_D3D12_LIST_NOOP=1;X2W_D3D12_LIST_MEMORY_SYNC=1;X2W_D3D12_LINEAR_BUFFERS=copy;X2W_D3D12_TRACE_FENCE_PROGRESS=1;X2W_XMEM_SHARED_VIEWS=1")
+set_tests_properties(startup_list_memory_sync_late_refresh_warp startup_list_memory_sync_late_refresh_remap_warp
+    startup_list_memory_sync_late_refresh_prefix_warp startup_list_memory_sync_late_refresh_readvance_warp
+    startup_list_memory_sync_late_refresh_rewrite_warp
+    PROPERTIES TIMEOUT 30 SKIP_RETURN_CODE 77
+    ENVIRONMENT "X2W_D3D12_PERMISSIVE=1;X2W_D3D12_RENDER=1;X2W_D3D12_LIST_NOOP=1;X2W_D3D12_LIST_MEMORY_SYNC=1;X2W_D3D12_LIST_MEMORY_LATE_REFRESH=1;X2W_D3D12_LINEAR_BUFFERS=copy;X2W_D3D12_TRACE_FENCE_PROGRESS=1;X2W_XMEM_SHARED_VIEWS=1")

@@ -1,0 +1,151 @@
+# Named reasons for a compute output buffer range
+
+A translated compute program's buffer output is bound only when a placed buffer aliases the title memory it
+names, so the GPU writes reach the title. The single refusal `an output is not an aliased placed buffer range
+with unordered access` is split into the condition that failed, in the same log and census lines, checked in
+this order:
+
+1. `an output buffer descriptor is a view token`
+2. `an output buffer descriptor has zero records`
+3. `an output buffer range is over 16 MiB or not whole dwords`
+4. `an output range crosses the end of a placed buffer` (also a range that two placements claim)
+5. `an output is in title memory outside any placed buffer`
+6. `an output is in a placed buffer that does not alias title memory` (a copied placement)
+7. `an output buffer's resource was not created in the common state` (also an aliased resource with no recorded
+   information, which no fixture reaches)
+8. `an output buffer range is not 16-byte aligned in its resource`
+9. `an output buffer has no unordered access`
+
+Only the reason changes: what was bound is still bound and what was refused is still refused. Output view tokens
+are now handled before these checks (#3094, from #2961): a buffer UAV token is bound, and any other token is refused
+with `an output token does not identify a slot-19 UAV`, so reason 1 is no longer reached. The fixture's texture-view
+token expects that reason. The census keeps one reason per key, the first one that key was refused with, and counts all of the
+key's untranslated dispatches under it. A start-up run with this build therefore gives first-refusal buckets, not
+a count per condition: a later dispatch of the same key can fail on another condition, and the per-call refusal
+lines are capped.
+
+`tests/startup_compute_dispatch_output_check.py` dispatches case A of `startup_gfx2hlsl_compute_check.py` through
+the stand-in's list on WARP and on a physical adapter (exit 77 without one). The unchanged recording matches all
+320 words. Each of the nine conditions is then produced by one change to the output descriptor or its buffer,
+and each dispatch refuses with its own reason in the log and the census and leaves every output word at its
+sentinel. The common-state case also checks that its buffer was aliased. `dispatch-swapped` in
+`startup_compute_dispatch_check.py` now expects reason 9.
+
+```powershell
+ctest --preset dev --no-tests=error -R "^startup_compute_dispatch(_output)?_(warp|hardware)$" -V
+```
+
+Both tests pass on WARP (10.0.26100.9818) and on an RTX 4090 (driver 32.0.16.1088), Windows 11 build 26300,
+debug layer on. With only the split reverted, the unchanged dispatch still matches and all nine cases are still
+refused, each with the old reason, so all nine expectations fail: the set of refused cases is the same.
+
+Local observation, one 300 s start-up run with this build (`79edac55`; translator at `ad306425`, whose `gfx2hlsl.py`
+is unchanged since `2e12dd8e`), counts only. A run of the parent build with the same settings refused 25 keys and
+505,473 of 5,490,863 compute dispatches with the old reason as their first refusal. With the split, the same 25
+keys fall in these first-refusal buckets:
+
+| First refusal of the key | Keys | Untranslated dispatches of those keys |
+|---|---|---|
+| 1, view token | 23 | 141,224 |
+| 2, zero records | 2 | 2,015 |
+| 3 to 9 | 0 (no key had one of these first refusals) | 0 |
+
+The run made 1,490,517 compute dispatches in all, so the share in these buckets is about the same (9.2% and 9.6%).
+In the first refused dispatch of each of the 23 keys, the token named a view created through device slot 19, the
+form #2961 binds. In that of each of the two zero-record keys, the descriptor was all zero. No key had a copied
+placement, the initial state, alignment or the unordered-access flag as its first refusal; later dispatches were
+not recorded per condition.
+
+The same run with #2961 merged locally (`51aef000`, not pushed; reason 1 dropped, #2961's token branch first):
+
+| The 23 token keys | Keys | Dispatches |
+|---|---|---|
+| every dispatch translated, no refusal | 12 | 32,043 |
+| first refusal: `an entry value reads the descriptor of an output named by a view token` | 10 | 9,372 untranslated |
+| first refusal: `an output buffer view range is empty, unaligned or outside its resource` | 1 | 190,397 untranslated |
+
+No key had `an output view token is not a buffer UAV of a desktop resource` as its first refusal: every dispatch of
+the 12 translated keys, and the first refused dispatch of each of the other 11, named a buffer unordered access view
+of a desktop resource. That run made 2,453,727 compute dispatches, so dispatch counts compare only within one run.
+Whether the 12 translated keys write the right values was not checked.
+
+## Slot-19 output view intervals
+
+A slot-19 output token (#3094) names a buffer UAV. The byte interval of that view was refused with one message,
+`an output UAV interval is unaligned, oversized or outside its buffer`. It is now split into the condition that
+failed, checked in this order:
+
+1. `an output UAV interval is empty`
+2. `an output UAV interval is not whole dwords`
+3. `an output UAV interval exceeds the D3D12 buffer view element limit`: more than 2^27 elements in the title's
+   view, or more than 2^27 dwords in the raw UAV made from it. It was `an output UAV interval is over 16 MiB`, the
+   size of the snapshot copies; a token's buffer is bound in place and is not copied.
+4. `an output UAV interval is not 16-byte aligned in its buffer`
+5. `an output UAV interval starts past its buffer`
+6. `an output UAV interval crosses the end of its buffer`
+
+Only the reason changes. The once-per-key `x2w-draw compute UAV` line already logs the view's format, first
+element, element count, stride, flags, backing width, byte offset and byte count.
+
+`tests/startup_compute_token_interval_check.py` publishes case A with 32-byte table records through
+`gfx2hlsl.py --pending` and binds a raw slot-19 view at byte 16 of the placed output buffer. Words 4-315 match.
+Conditions 2 and 4 then each come from one replaced view description (an R16_UINT view of one element, an
+R32_UINT view at byte 4), and each dispatch refuses with its own reason in the log and the census and leaves every
+word at its sentinel. A raw view of 16 MiB + 16 bytes of a committed buffer 64 KiB over 16 MiB is bound
+(`offset=0 bytes=16777232 result=bound`, no refusal). The fixture does not read that buffer back, so it shows
+the binding, not the written values. Conditions 1, 3, 5 and 6 need a view
+that D3D12 rejects when it is created: with the debug layer on, the device is removed at
+`CreateUnorderedAccessView`, so no fixture creates one.
+
+```powershell
+ctest --preset dev --no-tests=error -R "^startup_compute_token_interval_(warp|hardware)$" -V
+```
+
+Both tests pass on WARP (10.0.26100.9818) and on an RTX 4090 (driver 32.0.16.1088), Windows 11 build 26300,
+debug layer on. With only the split reverted, the bound view still matches and the three cases are still refused,
+each with the old reason, so all three expectations fail.
+
+On WARP, byte 32 of the consumer's four-descriptor heap is not a descriptor: a view created there ends the
+consumer with exit 2173. The `dispatch-uav-token-*` modes therefore create the view at byte 64 and copy its token to
+byte 32, as a title copies descriptors.
+
+## Published half-width buffer stores
+
+A native slot 67 request with a `half_buffer_uav` now publishes
+`uav <register> bufhalf table <parameter> <byte> bytes <stride>`. The
+stride selects a typed buffer view of `R16_FLOAT`, `R16G16_FLOAT` or
+`R16G16B16A16_FLOAT` for 2, 4 or 8 bytes respectively. A one-component
+D16 store is `packed_d16_x_uav` instead: it publishes
+`uav <register> packed_d16_x table <parameter> <byte>`, and the runtime
+binds `R16_FLOAT` and `R16_UINT` as `R16_UINT` and `R32_UINT` as
+`R32_UINT`. The half view
+requires the matching gfx10 buffer format, identity selects over the
+written components and structured out-of-bounds mode. It binds the
+descriptor's record count and element-aligned offset into an aliased
+placed buffer after checking typed-store support. The typed range can
+end on a halfword. Raw outputs keep their dword and 16-byte alignment
+checks. Buffer UAV tokens are tracked in #2961.
+
+The source-built check compiles a D16 store for each width with
+`compile_dxil --requests`, then runs the published translation through
+slot 14. Each dispatch attempts more stores than the view has records.
+The reference checks 13 records at a nonzero view offset, plus the
+full prefix and suffix. Invalid formats, selectors, strides, swizzle,
+out-of-bounds mode and ranges are refused before a dispatch is recorded.
+
+```powershell
+ctest --preset release --no-tests=error -R '^startup_compute_half_buffer_uav_' -V
+```
+
+The descriptor checks follow the buffer resource format in the
+[AMD RDNA 2 ISA](https://docs.amd.com/v/u/en-US/rdna2-shader-instruction-set-architecture).
+The matching desktop view uses `FirstElement` and `NumElements` from
+the [D3D12 buffer UAV contract](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ns-d3d12-d3d12_buffer_uav).
+
+Direct Compute also accepts the explicit MTBUF `tbuffer_store_format_d16_x`,
+`_xy` and `_xyzw` forms for their exact binary16 FLOAT formats. They use
+the matching typed buffer UAV for an element index or element zero.
+The immediate and scalar byte offsets must be zero. Byte-addressed forms,
+three-component stores and other numeric formats remain outside this path.
+The source-built tests compare the MTBUF forms against the same reference
+as MUBUF. A single-writer case also checks the element-zero addressing form.

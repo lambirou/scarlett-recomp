@@ -1,0 +1,7 @@
+add_executable(startup_depth_plane_writeback tests/startup_depth_plane_writeback.cpp tests/desktop_gpu.cpp)
+target_compile_features(startup_depth_plane_writeback PRIVATE cxx_std_17)
+target_include_directories(startup_depth_plane_writeback PRIVATE src)
+target_link_libraries(startup_depth_plane_writeback PRIVATE d3d12 dxgi d3dcompiler)
+
+add_test(NAME startup_depth_plane_writeback_warp COMMAND startup_depth_plane_writeback)
+set_tests_properties(startup_depth_plane_writeback_warp PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)

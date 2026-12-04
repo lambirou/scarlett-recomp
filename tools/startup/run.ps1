@@ -1,0 +1,191 @@
+<#
+.SYNOPSIS
+Runs a console executable on the desktop stand-ins under the startup debugger (docs/startup-runtime.md).
+
+.DESCRIPTION
+Copies the stand-in DLLs from the build into -RunDir (a folder that holds the executable and the
+package's other DLLs; prepare it yourself, never commit it), sets the permissive switches and starts
+tools/startup/debug_launch.py. The run is offline: the debugger refuses sockets, NetBIOS and DNS.
+Logs go to -LogDir; -LogDir.out holds the debugger's summary.
+
+.EXAMPLE
+.\tools\startup\run.ps1 -Exe D:\run\title.exe -DataDir G:\ -LogDir out\startup\run1 -Seconds 180 -Render -FakeUser
+#>
+param(
+    [Parameter(Mandatory)] [string]$Exe,
+    [Parameter(Mandatory)] [string]$DataDir,   # the package root the title opens its files from (its working directory)
+    [Parameter(Mandatory)] [string]$LogDir,
+    [int]$Seconds = 120,
+    [string]$BuildDir = "out/build/release",
+    [int]$MemoryGiB = 14,
+    [int]$ContinueAsserts = 0,                 # main-image int3s to log and step over (title soft asserts)
+    [int]$AssertSites = 0,                     # distinct main-image int3 sites whose every hit is stepped over
+    [string]$InputScript = "",                 # X2W_INPUT_SCRIPT, e.g. "4@70" = A at 70 s
+    [string]$MapDrive = "",                    # e.g. "G=D:\package": rewrite opens on a console letter
+    [string]$StoragePath = "",                 # X2W_STORAGE_PATH: root of the console drive the title sees (it appends x2w-gamesave)
+    [string]$ShaderCache = "out/startup/shader_cache",
+    [switch]$Render,                           # draw through translated pipelines
+    [switch]$FakeUser,                         # answer the user API for one local user
+    [switch]$GpuMirror,                        # map CPU-view pages into the paired GPU-view reservation
+    [switch]$HostCpu,                          # rewrite instructions the host processor lacks (X2W_HOST_CPU)
+    [switch]$Translate,                        # opt in to the legacy Python watcher with -Render
+    [string]$NativeShaders = "",               # override the DXC directory recorded by the build
+    [switch]$FreshShaderCache,                 # with -Render: move a shader cache that is not empty aside first
+    [switch]$StartupBelow40,                   # place the 0x283 large-page startup blocks below 2^40 (X2W_XMEM_STARTUP_BELOW_40)
+    [switch]$LowAddresses,                     # start the title with bottom-up ASLR off, so its own allocations stay below 2^40 (X2W_LOW_ADDRESSES, #1758)
+    [switch]$LazyMemory,                       # commit physical pages and large startup blocks on first touch (X2W_XMEM_LAZY_COMMIT, X2W_XMEM_LAZY_STARTUP, X2W_XMEM_SHARED_VIEWS)
+    [switch]$TraceCalls,                       # also break on runtime and movie-player calls (--trace-calls 1; slows the process)
+    [double]$CaptureEvery = 0,                 # --capture-every: save the title window as window_<sss>s.png every N seconds (0 = off)
+    [ValidateSet(0, 1)] [int]$SuspendOthers = 1, # --suspend-others: 0 = don't hold other threads while a hook steps (faster, can miss traced calls)
+    [switch]$TraceApi,                         # log runtime provider method calls (X2W_TRACE_API)
+    [string]$InterfaceCorpus = ""             # with -Render: index reviewed guest shader containers into the shader cache
+)
+$ErrorActionPreference = "Stop"
+if ($InterfaceCorpus -and -not $Render) { throw "-InterfaceCorpus requires -Render." }
+$repo = Resolve-Path (Join-Path $PSScriptRoot "..\..")
+$runDir = Split-Path -Parent (Resolve-Path $Exe)
+$buildRoot = if ([System.IO.Path]::IsPathRooted($BuildDir)) { $BuildDir } else { Join-Path $repo $BuildDir }
+foreach ($dll in "xmem", "d3d12_xs", "AcpHal", "XCRDAPI", "chad", "xapu", "xg_xs", "GameInput", "amd_fidelityfx_upscaler_xbox") {
+    Copy-Item -LiteralPath (Join-Path $buildRoot "$dll.dll") -Destination $runDir -Force
+}
+foreach ($ffxDx12 in $env:X2W_FFX_UPSCALER_DLL,
+                     (Join-Path $buildRoot "amd_fidelityfx_upscaler_dx12.dll")) {
+    if ($ffxDx12 -and (Test-Path -LiteralPath $ffxDx12 -PathType Leaf)) {
+        Copy-Item -LiteralPath $ffxDx12 -Destination $runDir -Force
+        break
+    }
+}
+$env:X2W_AUDIO_PERMISSIVE = "1"; $env:X2W_D3D12_DEVICE_NOOP = "1"; $env:X2W_D3D12_LIST_NOOP = "1"
+if (-not (Test-Path Env:X2W_XAPU_TYPED_COMPLETIONS)) { $env:X2W_XAPU_TYPED_COMPLETIONS = "1" }
+$env:X2W_D3D12_PERMISSIVE = "1"; $env:X2W_XMEM_PERMISSIVE = "1"; $env:X2W_RUNTIME_PROXY = "1"
+$config = Join-Path $DataDir "MicrosoftGame.config"
+if (Test-Path -LiteralPath $config) {
+    $text = Get-Content -LiteralPath $config -Raw
+    if ($text -match "<TitleId>([^<]*)") { $env:X2W_TITLE_ID = $Matches[1] }
+    if ($text -match "<SizeMB>([^<]*)") { $env:X2W_STORAGE_MB = $Matches[1] }
+}
+if ($StoragePath) { $env:X2W_STORAGE_PATH = $StoragePath }
+if ($InputScript) { $env:X2W_INPUT_SCRIPT = $InputScript }
+if ($FakeUser) { $env:X2W_FAKE_USER = "1" }
+if (-not $FakeUser -and $env:X2W_FAKE_USER -ne "1") {
+    Write-Warning "Without -FakeUser, user API calls go to the host gaming runtime (docs/startup-runtime.md)."
+}
+if ($GpuMirror) { $env:X2W_XMEM_GPU_MIRROR = "1" }
+if ($HostCpu) { $env:X2W_HOST_CPU = "1" }
+if ($TraceApi) { $env:X2W_TRACE_API = "1" }
+if ($StartupBelow40) { $env:X2W_XMEM_STARTUP_BELOW_40 = "1" }
+if ($LowAddresses) { $env:X2W_LOW_ADDRESSES = "1" }
+if ($LazyMemory) {
+    $env:X2W_XMEM_LAZY_COMMIT = "1"; $env:X2W_XMEM_LAZY_STARTUP = "1"; $env:X2W_XMEM_SHARED_VIEWS = "1"
+}
+$python = Join-Path $repo "out\pe-env\Scripts\python.exe"
+if (-not (Test-Path -LiteralPath $python)) { $python = "python" }
+$revisionTool = Join-Path $PSScriptRoot "shader_cache_revision.py"
+if ($FreshShaderCache -and -not $Render) { Write-Warning "-FreshShaderCache needs -Render (no shader cache without it); ignored" }
+if ($Render) {
+    if ($FreshShaderCache) {
+        $cachePath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ShaderCache)
+        & $python -B $revisionTool $cachePath --fresh | ForEach-Object { Write-Host $_ }
+        if ($InterfaceCorpus -and $LASTEXITCODE -ne 0) { throw "Could not prepare a fresh shader cache for -InterfaceCorpus." }
+    }
+    New-Item -ItemType Directory -Force $ShaderCache | Out-Null
+    $env:X2W_D3D12_RENDER = "1"; $env:X2W_DRAW_NULL_IDENTITY = "1"
+    $env:X2W_SHADER_CACHE = (Resolve-Path $ShaderCache).Path
+    if ($InterfaceCorpus) {
+        $indexer = Join-Path $buildRoot "compile_dxil.exe"
+        try {
+            & $indexer --index-graphics-interfaces $InterfaceCorpus $env:X2W_SHADER_CACHE
+            if ($LASTEXITCODE -ne 0) { throw "compile_dxil.exe exited with code $LASTEXITCODE." }
+        } catch {
+            throw "Native graphics interface catalog install failed: $_"
+        }
+    }
+    $dxcDirFile = Join-Path $buildRoot "x2w-dxc-dir.txt"
+    if (-not $Translate) {
+        if (-not $NativeShaders) { $NativeShaders = $env:X2W_NATIVE_SHADERS }
+        if (-not $NativeShaders -and (Test-Path -LiteralPath $dxcDirFile)) {
+            $NativeShaders = (Get-Content -LiteralPath $dxcDirFile -Raw).Trim()
+        }
+        if (-not $NativeShaders) {
+            $dxc = Get-Command dxc.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($dxc) { $NativeShaders = Split-Path -Parent $dxc.Source }
+        }
+        if (-not $NativeShaders -or
+            -not (Test-Path -LiteralPath (Join-Path $NativeShaders "dxcompiler.dll") -PathType Leaf) -or
+            -not (Test-Path -LiteralPath (Join-Path $NativeShaders "dxil.dll") -PathType Leaf)) {
+            throw "Set -NativeShaders to the DXC directory containing dxcompiler.dll and dxil.dll."
+        }
+        $env:X2W_NATIVE_SHADERS_ONLY = "1"
+    } else {
+        $env:X2W_NATIVE_SHADERS_ONLY = "0"
+    }
+    if ($NativeShaders) { $env:X2W_NATIVE_SHADERS = (Resolve-Path -LiteralPath $NativeShaders).Path }
+}
+if ($NativeShaders -and -not $Render) { Write-Warning "-NativeShaders needs -Render (no shader requests without it); ignored" }
+New-Item -ItemType Directory -Force $LogDir | Out-Null
+# Requests keyed by another revision are all refused, and the translator's log does not say why: warn once,
+# before the watcher starts (revision.txt of an earlier run) or after the run (the one this run's stand-ins wrote).
+$checkRevision = {
+    $note = & $python -B $revisionTool $env:X2W_SHADER_CACHE --translator (Join-Path $PSScriptRoot 'gfx2hlsl.py')
+    if ($LASTEXITCODE -eq 0) { return $false }
+    if ($LASTEXITCODE -eq 1) { Write-Warning ($note -join ' ') }
+    else { Write-Warning "the shader cache revision was not checked (python exit $LASTEXITCODE)" }
+    return $true
+}
+$revisionWarned = $false
+$translator = $null
+$watchShaders = $Translate -and $Render
+if ($Translate -and -not $Render) { Write-Warning "-Translate needs -Render (no shader cache without it); ignored" }
+if ($watchShaders) {
+    $revisionWarned = & $checkRevision
+    # The Python watcher forwards slot 86 requests to compile_dxil.  Enable that bridge only when both the
+    # tool and its DXC directory are present; a run without them keeps the request pending as before.
+    $mesh86Compiler = Join-Path $buildRoot "compile_dxil.exe"
+    $mesh86Dxc = if ($NativeShaders) { $NativeShaders } elseif (Test-Path -LiteralPath $dxcDirFile) {
+        (Get-Content -LiteralPath $dxcDirFile -Raw).Trim()
+    } else { $null }
+    if ((Test-Path -LiteralPath $mesh86Compiler -PathType Leaf) -and $mesh86Dxc -and
+        (Test-Path -LiteralPath (Join-Path $mesh86Dxc "dxcompiler.dll") -PathType Leaf) -and
+        (Test-Path -LiteralPath (Join-Path $mesh86Dxc "dxil.dll") -PathType Leaf) -and
+        (Test-Path -LiteralPath (Join-Path $mesh86Dxc "dxc.exe") -PathType Leaf)) {
+        $env:X2W_MESH86_COMPILER = (Resolve-Path -LiteralPath $mesh86Compiler).Path
+        $env:X2W_MESH86_DXC = (Resolve-Path -LiteralPath $mesh86Dxc).Path
+    } else {
+        Remove-Item Env:X2W_MESH86_COMPILER -ErrorAction SilentlyContinue
+        Remove-Item Env:X2W_MESH86_DXC -ErrorAction SilentlyContinue
+    }
+    $translator = Start-Process -FilePath $python -PassThru -NoNewWindow `
+        -ArgumentList "-B", "`"$(Join-Path $PSScriptRoot 'gfx2hlsl.py')`"", "--watch", "`"$env:X2W_SHADER_CACHE`"" `
+        -RedirectStandardOutput (Join-Path $LogDir "translate.txt") -RedirectStandardError (Join-Path $LogDir "translate_err.txt")
+}
+$traceArgs = @()
+if ($TraceCalls) { $traceArgs = @("--trace-calls", "1") }
+$mapArgs = @()
+if ($MapDrive) { $mapArgs = @("--map-drive", $MapDrive) }
+$captureArgs = @()
+if ($CaptureEvery -ne 0) { $captureArgs = @("--capture-every", "$CaptureEvery") }
+$holdArgs = @()
+if ($SuspendOthers -eq 0) { $holdArgs = @("--suspend-others", "0") }
+try {
+    # Windows PowerShell 5.1 wraps redirected native stderr as an error record. Keep that
+    # from aborting the launcher before it can report the debugger's exit code.
+    & {
+        $ErrorActionPreference = "Continue"
+        & $python -B (Join-Path $PSScriptRoot "debug_launch.py") $Exe $DataDir $LogDir --timeout $Seconds --memory-gib $MemoryGiB `
+            --trace-files 1 --continue-asserts $ContinueAsserts --assert-sites $AssertSites @mapArgs @traceArgs @captureArgs @holdArgs
+        $script:debuggerExit = $LASTEXITCODE
+    } *> "$LogDir.out"
+} finally {
+    # taskkill /T needs a live parent PID to reach the watcher's workers.
+    if ($translator -and -not $translator.HasExited) {
+        # Stop the workers as well. The watcher or a worker can exit during taskkill;
+        # in Windows PowerShell 5.1 its redirected stderr would then abort the launcher.
+        & {
+            $ErrorActionPreference = "Continue"
+            & taskkill.exe /T /F /PID $translator.Id 2>&1 | Out-Null
+        }
+    }
+}
+if ($watchShaders -and -not $revisionWarned) { $null = & $checkRevision }
+Get-Content "$LogDir.out" -TotalCount 5
+exit $debuggerExit

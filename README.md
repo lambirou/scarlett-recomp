@@ -1,0 +1,308 @@
+# scarlett2windows
+
+scarlett2windows is a research project for static recompilation of Xbox Series X|S (Scarlett) code on x64 Windows. It translates selected x64 machine code to C++ and selected gfx1013 shaders to desktop DXIL. Use source-built fixtures, synthetic inputs, or public samples with a documented license.
+
+See the [build instructions](#first-build) and [contribution guide](CONTRIBUTING.md).
+
+## Current results and open work
+
+| What runs | What was compared |
+|---|---|
+| **x64 programs from PE entry** | A two-record archive reader runs with blast 1.3 decompression under Windows, the PE mapper and the recompiled build. The three agree on output bytes, callback order, completed records, allocations, releases and exit status, including truncation and a refused output window. [Reproduce the archive comparison](docs/experiments.md#recompiling-the-blast-decoder) |
+| **Raster draw from PE entry** | The shim-startup EXE reuses one D3D12 texture across three 64×64 draws, including a partial compute update and a pipeline change. Native, mapped and recompiled runs match all 16,384 RGBA bytes per frame. A skipped update is detected at the first stale pixel. A second fixture uploads an 8x8 RGBA8 and a mode-6 BC7 texture from the CPU and samples them through a vertex-buffer quad, byte-exact across the three runners, with half-texel-UV and corrupted-upload negative controls. [Reproduce the draw comparison](docs/experiments.md#exe-startup-through-the-desktop-runtime-shims) |
+| **Two shadow submissions from PE entry** | A source-built EXE creates its device through the Xbox shim, chooses each shadow-map slot, and submits and waits for each frame through the fixture provider. Native, mapped and AOT runs compare both color and depth frames. A rejected second submission preserves the first frame and releases the four tracked surfaces and device. [Run the two-frame comparison](docs/experiments.md#two-shadow-frames-from-the-exe-entry) |
+| **Mesh shaders** | A specialized entry fetched indexed vertices from a GPU buffer. Two position sets covered 1,024 and 276 pixels on a 32×32 target, matching the CPU reference on hardware and WARP. A compute and vertex fallback also draws the source-built indexed triangle on GTX 1060 and Windows 10 in-box WARP. Source-built fixtures also validate direct DXIL texture loads from the Texture1D heap map and bound texture tables. [Mesh draw and specialization limits](docs/experiments.md#single-group-mesh-entry-specialization) · [SM 6.0 fallback](docs/experiments.md#mesh-draw-fallback) · [Native mesh image loads](docs/experiments/native-mesh-image-contract.md) |
+| **Windows runtime** | Bink frame-buffer allocations reach the Windows heap through the shared provider. The FidelityFX experiment follows scratch writes from two passes through the RCAS output on an 8×4 tile. [Allocation, failure and retry](docs/experiments.md#frame-buffers-through-the-shared-windows-heap) · [Upscaler pixel comparison](docs/experiments.md#last-writers-of-the-pass-26-scratch-reads) |
+
+The pixel translator also supports [vector bitfield extraction, bit scans, reversal and population counts](docs/experiments.md#vector-bit-operations-in-pixel-shaders), checked by twelve source-built instruction forms.
+The [pixel readback checks](docs/experiments.md#offline-pixel-shader-recompilation) also cover `v_sat_pk_u8_i16` in e32 and e64 on hardware and WARP.
+
+### Instruction coverage
+
+The [instruction coverage snapshot](docs/coverage/2026-12-02-shader.md) records source-built fixture coverage.
+
+## First build
+
+Windows builds enable Opus decoding by default. CMake uses an installed static libopus if available and otherwise
+fetches and builds pinned libopus 1.5.2. Use `-DX2W_WITH_OPUS=OFF` when configuring a build without the decoder.
+
+On x64 Windows, install Python 3.11 or newer and Visual Studio's **Desktop development with C++** workload, including x64 MSVC, CMake, Ninja, and the Windows SDK with DXC. Windows CI uses Python 3.12.
+
+Use Windows SDK 10.0.26100 for new installations. A contributor using SDK 10.0.22621.0, MSVC 19.44 and the bundled DXC 1.6.2112.16 completed `cmake --build --preset dev`. In that run, `dxc_compile_time_gvn` failed because DXC reported `-ftime-report` as an unknown argument. The test now returns 77 for that diagnostic, so CTest reports it as skipped. See [Windows build notes](#windows-build-notes) to select a different DXC.
+
+Visual Studio 2019 Build Tools (MSVC 14.29) build every target except the five CRT-free TLS EXE fixtures (`cpu_exe_tls*`), because that compiler leaves their thread-local initializers to the C runtime. For the same reason `cpu_native_tls_value` fails there, `cpu_package_main_image` lacks its fixture, and `xmem_attribute_scan` also sees the unused delay-load jump thunk that the 14.29 linker emits. Open PowerShell and run the following commands. If you already have a clone, start at `.\tools\dev.ps1`.
+
+```powershell
+git clone https://github.com/lambirou/scarlett2windows.git
+cd scarlett2windows
+.\tools\dev.ps1
+python -m venv out/pe-env
+.\out\pe-env\Scripts\python.exe -m pip install -r requirements-dev.txt
+cmake --preset dev
+cmake --build --preset dev
+ctest --preset dev --no-tests=error -R 'desktop_root_signature|era_heap_allocation|offscreen_warp'
+```
+
+The smoke tests exercise a D3D12 root signature, heap allocation and software rendering. For just those checks, you can omit the two Python setup commands. With the Python environment installed, [run a focused experiment](#choose-an-experiment) or run the full suite with `ctest --preset dev --no-tests=error`.
+
+To build and test at /O2 as Windows CI also does, use the `release` preset in place of `dev`. Its build directory is `out/build/release`.
+
+Contributing from macOS or Linux? See the [non-Windows host guide](docs/non-windows-hosts.md) for the platform-independent Python and LLVM 15 checks.
+
+**Inspect a source-built PE package offline:** `python -B tools/pe_package_preflight.py
+out/source-built-package app.exe --output out/pe-package-report.json` reports direct/delay
+imports, package export/forwarder closure and external providers that could not be
+verified on the host, without loading an EXE or DLL. [Scope and synthetic tests](docs/experiments.md#offline-package-pe-import-closure).
+
+**Inspect one AMD64 PE image's import routing offline:** `python -B tools/compat_report.py <image.exe> --json out/compat-report.json --markdown out/compat-report.md` labels each normal and delay import as a candidate HLE, Windows, stub or unsupported module route from an explicit policy; the labels do not resolve exports or prove a provider. It also reports TLS, SEH and load-config directory presence. It reads the image without loading or executing it. This is an offline routing report, not a runtime measurement.
+
+### Windows build notes
+
+- **DXC validation.** `shader_metadata_probe` skips when the validator lacks module-only validation. DXC 1.8.2502 is the first verified release that passes. A DXC that ships no separate `dxil.dll`, such as the 1.9.2602.17 of a later SDK servicing update, is validated through `dxcompiler.dll`. To use a separate DXC installation, configure with `cmake --preset dev -DDXC_EXECUTABLE=C:/path/to/dxc/bin/x64/dxc.exe`. [Results by release](docs/experiments.md#module-only-validation-by-dxc-release) · Original report · [DXC download](https://github.com/microsoft/DirectXShaderCompiler/releases/tag/v1.8.2502)
+- **Windows 10.** The source-built BVH buffer operations run on in-box WARP at SM 6.0. For WARP checks that require SM 6.5 or DXR, use the app-local Agility SDK and WARP packages. [BVH buffer operations](docs/experiments.md#bvh-buffer-operations-on-in-box-warp) · [Windows 10 setup](docs/experiments.md#windows-10-with-the-app-local-agility-sdk-and-warp)
+- **Path length.** Clone to a short path such as `C:\Users\<name>\Documents\scarlett2windows`. In a checkout about 150 characters deep, CMake's compiler check fails with MSVC error C1041 because the object paths under `out/build/dev` pass the 260-character limit.
+- **Independent build.** A Windows 11 contributor reproduced the three smoke tests from a clean checkout at `71bb9f4` and again after an incremental rebuild at `2465837`. Toolchain, full-suite results and capability skips
+- **Zig cache.** The two Zig fixtures are built by `python -m ziglang build-exe`. If that step stops the build with `error: AccessDenied`, point both Zig caches at writable directories before configuring: `$env:ZIG_GLOBAL_CACHE_DIR = 'out/zig-global'` and `$env:ZIG_LOCAL_CACHE_DIR = 'out/zig-local'`. [Reproduction and measured before/after](docs/experiments.md#two-record-archive-reader-from-standard-startup)
+- **Carrier temp directory.** The TLS and `exe_aot_convert` fixtures create their carrier under `GetTempPathW`. If they fail with `cannot create the TLS carrier directory (error 5)`, that directory is not writable for the built executables on that host: set `TMP` and `TEMP` to a writable directory before running them. [Measured case](docs/experiments.md#tls-callbacks-and-the-entry-point)
+- **Cached SPIR-V tool paths.** `find_program` resolves `spirv-as`, `spirv-val` and `spirv-cross` with the hints `<repo>/out/tools/spirv/bin` and `$env:VULKAN_SDK\Bin`, then `PATH`, and CMake caches the result. A build tree configured on a host with a Vulkan SDK therefore keeps that SDK's `spirv-cross`, and the `spirv_minlod_*` tests keep printing `skip: SPIRV-Cross lacks MinLod support; run tools/setup-spirv-tools.ps1` after the pinned tools have been built. Pass the paths explicitly: `cmake --preset dev -DSPIRV_WINDOW_AS=<repo>/out/tools/spirv/bin/spirv-as.exe -DSPIRV_WINDOW_VAL=<repo>/out/tools/spirv/bin/spirv-val.exe -DSPIRV_WINDOW_CROSS=<repo>/out/tools/spirv/bin/spirv-cross.exe`. Measured with Vulkan SDK 1.4.363.0: its `spirv-cross` refuses an `OpImageSampleImplicitLod` with `MinLod` and reports `SPIRV-Cross threw an exception: MinLod texture operand not supported in HLSL.`, so the test exits 77, while `out/tools/spirv/bin/spirv-cross.exe` translates the same module and the test runs its pixel checks.
+- **Injected D3D overlays.** Tools that inject into every process, such as an on-screen overlay or a modding host's hook, load `dxgi.dll` before a test can attribute the load. `xmem_shim_exports` then reports `Desktop xmem.dll exports: FAIL` although `xmem.dll` delay-loads DXGI and imports no D3D12, and `startup_indirect_mesh_request_hardware` can stall for minutes instead of finishing in under a second. Close them for a suite run, or accept the failure as environmental. Measured on a host where a six-line `GetModuleHandleW` probe already saw `dxgi.dll` mapped in a fresh console process, and the mesh test passed in 0.49 s once the injector was closed.
+- **Fresh shell.** `.\tools\dev.ps1` enters the Visual Studio developer environment, which changes only the current PowerShell session. Run it in each new PowerShell session before building or testing. If `ctest` or the other tools supplied by Visual Studio are missing from `PATH`, rerun the script in that window.
+
+## Choose an experiment
+
+After the full [Windows build](#first-build), run one comparison from the repository root.
+
+| Experiment | Focused test |
+|---|---|
+| Native, mapped and recompiled archive reader | `ctest --preset dev --no-tests=error -R '^cpu_native_archive_blast$' -V` |
+| [Convert a console EXE with one command, or report the first refusal](docs/experiments.md#converting-an-exe-with-one-command) | `ctest --preset dev --no-tests=error -R '^cpu_exe_aot_convert$' -V` |
+| [Publish RGBA8 textures from completed archive records](docs/experiments.md#publishing-a-texture-from-each-complete-archive-record) | `ctest --preset release --no-tests=error -R '^cpu_archive_texture_publication$' -V` |
+| [Draw each archive record through D3D12](docs/experiments.md#drawing-each-archive-record-through-d3d12) | `ctest --preset dev --no-tests=error -R '^cpu_archive_texture_gpu_warp$' -V` |
+| Indexed mesh draw on WARP | `ctest --preset dev --no-tests=error -R '^mesh_indexed_draw_warp$' -V` |
+| [Cached indirect mesh with a depth-only pixel stage](docs/experiments.md#gpu-written-indirect-mesh-dispatch-arguments) | `ctest --preset release --no-tests=error -R '^startup_indirect_mesh_cache_' -V` |
+| [Native D16 image load packing](docs/experiments/native-image-load-d16.md) | `ctest --preset pr --no-tests=error -R '^native_mesh_image_d16_ir$'` |
+| [Cached mesh draw with two queue writers](docs/experiments.md#cached-mesh-draw-with-two-queue-writers) | `ctest --preset release --no-tests=error -R '^startup_indirect_mesh_lease_(warp\|hardware)_dual' -V` |
+| [Native mesh first-active-lane broadcasts](tests/native_mesh_readfirstlane_active_check.py) | `ctest --preset dev --no-tests=error -R '^native_mesh_readfirstlane_active_' -V` |
+| [Amplification plus mesh pipeline on WARP](docs/experiments.md#amplification-and-mesh-pipeline-forms) | `ctest --preset dev --no-tests=error -R '^mesh_amplified_draw_warp$' -V` |
+| Textured mesh fallback at Shader Model 6.0 | `ctest --preset dev --no-tests=error -R '^mesh_textured_fallback_' -V` |
+| GPU-produced texture through the SM 6.0 mesh fallback | `ctest --preset dev --no-tests=error -R '^compute_mesh_texture_fallback_' -V` |
+| Compute shader buffer writes on WARP | `ctest --preset dev --no-tests=error -R '^compute_store_aot_warp$' -V` |
+| SPIR-V sampler views at Shader Model 6.0 | `ctest --preset dev --no-tests=error -R '^spirv_sampler_views_' -V` |
+| SPIR-V standalone sampler split for 1D and cube images, including arrays (SPIRV-Tools) | `python3 -B tests/spirv_window/check.py` |
+| PE 32/64-bit base fixups against Windows | `ctest --preset dev --no-tests=error -R '^cpu_native_highlow$' -V` · [scope and controls](docs/experiments.md#highlow-and-mixed-width-base-relocations) |
+| [CPU counted cache-line zero loops](docs/experiments.md#counted-cache-line-zero-loops) | `ctest --preset release --no-tests=error -R '^cpu_counted_clzero$' -V` |
+| [Experimental startup stand-ins and debugger (trap-by-default DLLs)](docs/startup-runtime.md) | `ctest --preset release --no-tests=error -R '^startup_stubs$' -V` |
+| [Diagnostic fallback for missing graphics shader translations](docs/experiments/missing-shader-fallback.md) | `ctest --preset dev --no-tests=error -R '^startup_missing_shader_fallback(_off)?_warp$' -V` |
+| [Debug switch: colour tile for draws that draw nothing](docs/experiments/pipeline-colour-fallback.md) (diagnostic only, not a fallback; the check covers the colour formula only) | `python3 -B tests/pipeline_colour_check.py` |
+| [Remap XMem pool pages through queue slot 31](docs/experiments.md#queue-page-batches-on-xmem-sections) · [page runs](docs/experiments/xmem-page-runs.md) | `ctest --preset release --no-tests=error -R 'queue_page_batch|xmem_page_batch_inflight|xmem_placeholder_split' -V` |
+| [Sample a texture by address in a translated draw](docs/startup-runtime.md#textures-published-by-address-device-slot-70) | `ctest --preset release --no-tests=error -R '^startup_address_console_' -V` |
+| [Desktop audio render sink and its three-case fixture (WASAPI)](docs/experiments.md#desktop-audio-render-sink) | `ctest --preset release --no-tests=error -R '^startup_audio_output$' -V` |
+
+The control-flow CPU translator supports [source-built string memory transfers](docs/experiments.md#string-memory-transfers-in-the-control-flow-cpu-lifter). MOVS and STOS, with and without REP, copy and fill 1-, 2-, 4- and 8-byte elements in either direction.
+
+### Tests by area
+
+| Area | A contribution you can verify | Focused CTest command |
+|---|---|---|
+| Static CPU recompilation | Compare leaf, chained-range and cross-function translations with their source-built originals and negative controls, including [Bink frame plane requests](docs/experiments.md#frame-plane-requests-in-binkallocateframebuffers) and the [Bink group descriptor builders](docs/experiments.md#grouped-allocation-descriptor-builders). | `ctest --preset dev --no-tests=error -R '^cpu_' -V` |
+| CPU differential fuzz | Generate 20 deterministic leaf functions from seed `0xA902`, translate them, and compare native, default and `/O2` builds over 313 inputs each. | `ctest --preset dev --no-tests=error -R '^cpu_aot_fuzz_smoke$' -V` |
+| Script states | Reproduce a parent/child lookup, an ambiguous selection or a damaged sibling link with a synthetic tree. | `ctest --preset dev --no-tests=error -R '^script_(state_literals\|path_links)$' -V` |
+| Resource metadata | Check a [relocated resource root](docs/experiments.md#relocated-resource-root) against its block directory and type schema. | `ctest --preset dev --no-tests=error -R '^resource_relocated_root$' -V` |
+| Texture recovery | [Check standalone BCPack BC1–BC7 reconstruction](docs/experiments/bcpack-standalone.md) or [decode MDU rANS symbols](docs/experiments.md#decoding-mdu-rans-symbol-streams) using [bcpack-rs by Ahmet Dedeler](https://github.com/Ahmet-Dedeler/bcpack-rs), or check a packed mip tail, a first refill byte, the fields of a generated BC7 block, or a resident mip drawn on the software adapter. [Look up a texture key across archives and inspect a matching descriptor](docs/experiments.md#reading-logical-ranges-and-probing-structured-resources). [Batch export TTPF textures with optional Rust kernels](docs/experiments.md#batch-export-ttpf-textures-to-dds). | `ctest --preset dev --no-tests=error -R '^(bcpack_all_formats\|startup_bcpack_storage\|bcpack_prefix_and_mip_tail\|bcpack_rans_symbols\|bc7_block_reference\|bc7_draw_warp\|resource_range_controls)$' -V` |
+| Audio metadata | Inventory stream counts, codec IDs and sample rates in a bounded [AWC sound-effect or music bank](docs/experiments.md#awc-sound-effect-format-metadata) with flag word `0xff000001` or `0xff020001`. | `ctest --preset dev --no-tests=error -R '^audio_awc_metadata$' -V` |
+| Compute shader recompilation | Translate fixed, indexed and row-pitch raw UAV stores for 1D, 2D and 3D thread groups, including an optional runtime constant buffer, and compare the complete buffer on D3D12. [Bindings and commands](docs/experiments.md#compute-uav-stores-from-a-native-container) · [Bounded gfx1030 DS lane routing](docs/experiments.md#bounded-gfx1030-ds-lane-routing) · [Private gfx1030 LDS access and updates, including 64-bit min/max and xor](docs/experiments.md#private-gfx1030-lds-word-access) | `ctest --preset dev --no-tests=error -R '^compute_store_aot_'` |
+| gfx1013 compute DPP16 | Lower `v_or_b32_dpp` with `quad_perm`, and `v_or_b32_dpp`/`v_add_nc_u32_dpp` with `row_shr:1`–`15` with or without `bound_ctrl`, under full row/bank masks; compare source-built fixtures with logical-thread references. Scope and limits: [quad_perm](docs/experiments.md#gfx1013-compute-dpp16-quad-permutation), [row_shr](docs/experiments.md#gfx1013-compute-dpp16-row-shift-right) | `ctest --preset dev --no-tests=error -R '^compute_store_aot_dpp_' -V` |
+| gfx1013 pixel DPP quad broadcast | Lower `quad_perm:[k,k,k,k]` on VOP1/VOP2 after `s_wqm exec, exec` in a straight-line pixel stage to `QuadReadLaneAt` (`ps_6_0`, DXC); draw 16 x 16 pixels and compare with a CPU reference. [Scope and limits](docs/experiments.md#gfx1013-pixel-dpp16-quad-broadcast) | `ctest --preset dev --no-tests=error -R "^startup_gfx2hlsl_dpp_quad_broadcast" -V` |
+| gfx1013 compute readlane | Lower a statically selected, defined `v_readlane_b32` source through logical wave32 group-shared staging. [Scope and limits](docs/experiments.md#gfx1013-compute-readlane) | `ctest --preset dev --no-tests=error -R '^compute_store_aot_readlane_' -V` |
+| gfx1013 direct compute partial waves | Run partial final guest wave32 and wave64 groups with exact entry EXEC masks and compare raw UAV readback on WARP and hardware. [Lane mapping and limits](docs/experiments/native-compute-partial-final-wave.md) | `ctest --preset dev --no-tests=error -R '^native_partial_final_wave_' -V` |
+| gfx1013 pixel descriptor waterfalls | Lower bounded per-lane texture selection through a root table or the resource heap. Check nonuniform DXIL handles and draw source-built explicit-level, explicit-gradient and mip-load fixtures. [Shapes and readback](docs/experiments/native-pixel-waterfall-w6.md) | `ctest --preset dev --no-tests=error -R '^native_pixel_waterfall_w6_' -V` |
+| gfx1030 typed-buffer writes | Lower [indexed UINT `tbuffer_store_format_*`](docs/experiments.md#indexed-gfx1030-typed-buffer-writes) for one to four 32-bit or packed 16-bit components. | `ctest --preset dev --no-tests=error -R '^compute_store_aot_mtbuf_store_'` |
+| Static shader recompilation | Translate pixel shader fixtures to desktop DXIL and check the output, including all 32 bits of an unsigned conversion. The title alias-table profile reads one to four DWORDs per FLAT load or GLOBAL load with `off`. FLAT requires `flat_global_only=True`, with the caller excluding the scratch and LDS apertures. The x3 fixture checks 35 draws across 19 shader and address cases. Select a local record by name and, for duplicate names, by decoded DXBC SHA-256. [Supported instructions and bindings](docs/experiments.md#offline-pixel-shader-recompilation) · [Float-to-uint readback and entry inputs](docs/experiments.md#unsigned-pixel-conversion-and-entry-inputs) · [DS swizzle and no-op](docs/experiments.md#quad-local-ds-swizzle-in-pixel-shaders) | `ctest --preset dev -R '^pixel_aot_' -V` |
+| gfx1030 raw subword writes | Lower [indexed byte and halfword MUBUF stores](docs/experiments.md#indexed-gfx1030-raw-subword-writes) with a single writer to the containing DWORD and verify that neighboring bytes stay intact. | `ctest --preset dev --no-tests=error -R '^compute_store_aot_mubuf_store_subword_'` |
+| Guarded compute ALU | Verify a raw buffer read, the [full-width multiply](docs/experiments.md#guarded-full-width-integer-multiply), and the guarded UAV store against a CPU reference. | `ctest --preset dev --no-tests=error -R '^compute_store_aot_guard_read_'` |
+| gfx1030 typed-buffer reads | Lower [indexed UINT `tbuffer_load_format_*`](docs/experiments.md#indexed-gfx1030-typed-buffer-reads) for one to four 32-bit or packed 16-bit components. | `ctest --preset dev --no-tests=error -R '^compute_store_aot_mtbuf_load_'` |
+| gfx1030 raw subword reads | Lower [indexed byte and halfword MUBUF loads](docs/experiments.md#indexed-gfx1030-raw-subword-reads) and compare sign and zero extension in the UAV readback. | `ctest --preset dev --no-tests=error -R '^compute_store_aot_mubuf_subword_'` |
+| gfx1030 64-bit atomic buffer reductions | Lower [fixed-address MUBUF integer `_x2` reductions](docs/experiments.md#gfx1030-fixed-address-mubuf-atomic-x2-reductions) with SM 6.6 raw UAV atomics. | `ctest --preset dev --no-tests=error -R '^compute_store_aot_mubuf_reduction_x2_'` |
+| gfx1030 atomic buffer exchanges | Lower [fixed-address MUBUF integer swap and compare-swap](docs/experiments.md#gfx1030-fixed-address-mubuf-atomic-exchanges) for 32 and 64 bits. | `ctest --preset dev --no-tests=error -R '^compute_store_aot_mubuf_exchange'` |
+| gfx1030 conditional atomic subtract | Lower [fixed-address `buffer_atomic_csub`](docs/experiments.md#gfx1030-fixed-address-mubuf-conditional-subtract) when the program discards the old value. | `ctest --preset dev --no-tests=error -R '^compute_store_aot_mubuf_csub_'` |
+| gfx1030 atomic buffer float min/max | Lower [fixed-address `buffer_atomic_fmin`/`fmax`](docs/experiments.md#gfx1030-fixed-address-mubuf-float-minmax) under the caller's finite-normal domain and verify the folded word against a CPU float reference. | `ctest --preset dev --no-tests=error -R '^compute_store_aot_mubuf_float_'` |
+| gfx1030 floating buffer compare-swap and x2 | Lower [fixed-address FP32 compare-swap and FP64 compare-swap/min/max](docs/experiments.md#gfx1030-fixed-address-mubuf-float-compare-swap-and-x2) for finite normals. | `ctest --preset dev --no-tests=error -R '^compute_store_aot_mubuf_float-(cmpswap|x2)_'` |
+| gfx1030 atomic buffer counters | Lower [fixed-address MUBUF bounded increment and decrement](docs/experiments.md#gfx1030-fixed-address-mubuf-atomic-counters) for 32 and 64 bits. | `ctest --preset dev --no-tests=error -R '^compute_store_aot_mubuf_counter'` |
+| gfx1013 32-bit buffer atomics | Lower [raw UAV add, unsigned max and compare-swap](docs/experiments.md#gfx1013-32-bit-mubuf-buffer-atomics) and check old-value returns and contended add serialization. | `ctest --preset dev --no-tests=error -R '^compute_store_aot_gfx1013_buffer_atomics_'` |
+| gfx1030 atomic buffer reductions | Lower [fixed-address MUBUF integer reductions](docs/experiments.md#gfx1030-fixed-address-mubuf-atomic-reductions) and verify the final value under lane contention. | `ctest --preset dev --no-tests=error -R '^compute_store_aot_mubuf_reduction_'` |
+| gfx1030 raw vector reads | Lower [indexed `buffer_load_dwordx2/x3/x4`](docs/experiments.md#indexed-gfx1030-raw-vector-reads) and verify channel order, destination/index aliasing and untouched output. | `ctest --preset dev --no-tests=error -R '^compute_store_aot_mubuf_vector_'` |
+| gfx1013 float image stores | Lower full-mask RGBA32 FLOAT stores to [1D](docs/experiments.md#gfx1013-1d-float-image-stores-and-mip-loads), [2D](docs/experiments.md#gfx1013-2d-float-image-stores-and-mip-loads), and [2D array and 3D](docs/experiments.md#gfx1013-2d-array-and-3d-float-image-stores) images, [D16 stores to RGBA16 FLOAT](docs/experiments.md#gfx1013-2d-d16-float-image-stores) and [same-texel UAV loads](docs/experiments.md#gfx1013-same-texel-uav-loads). The 1D and 2D fixtures read explicit mips from a separate SRV and compare all three destination mips. | `ctest --preset dev --no-tests=error -R '^compute_store_aot_gfx1013_image_(store\|uav_load)_'` |
+| gfx1013 array and 3D image stores | Lower [full-mask RGBA32 FLOAT array and volume stores](docs/experiments.md#gfx1013-2d-array-and-3d-float-image-stores) and compare all slices and mips. | `ctest --preset dev --no-tests=error -R '^compute_store_aot_gfx1013_image_store_layers_'` |
+| gfx1013 image atomics | Lower [2D `R32_UINT` `image_atomic_add`, `umax` and `cmpswap`](docs/experiments.md#gfx1013-2d-image-atomics) with the gfx1030 lowering and compare every texel of a three-mip texture, including contended adds. | `ctest --preset dev --no-tests=error -R '^compute_store_aot_gfx1013_image_atomics_'` |
+| gfx1013 image gathers | Lower [one 2D `image_gather4_l` with a constant sampler and a known integer LOD](docs/experiments.md#gfx1013-2d-explicit-lod-image-gathers) on an RGBA32 FLOAT view. Compare all four taps at three mips and on a view that starts at mip 1. | `ctest --preset dev --no-tests=error -R '^compute_store_aot_gfx1013_gather4_l_'` |
+| Startup compute mip-zero gather | Dispatch a [gfx1013 `image_gather4_lz`](docs/experiments.md#compute-mip-zero-gather) and compare four texels from the first visible mip against a CPU reference. | `ctest --preset dev --no-tests=error -R '^startup_compute_gather_lz'` |
+| Startup compute FP32 and packed D16 array image store | Bind a [2D-array UAV](docs/experiments/startup-compute-array-uav.md) through the startup runtime, verify the nonzero first slice and per-lane EXEC, and compare every texel after the fence. | `ctest --preset dev --no-tests=error -R '^startup_compute_dispatch_array_'` |
+| Startup compute D16 image store | Write [four packed half-floats](docs/experiments.md#startup-compute-d16-image-store) per active thread and check all three mips. | `ctest --preset dev --no-tests=error -R '^startup_compute_image_store_d16'` |
+| Startup explicit-LOD 2D gather | Dispatch and draw [gfx1013 `image_gather4_l`](docs/experiments.md#explicit-lod-2d-gather) across explicit mips, view offsets, clamped edges, and dynamic per-lane LOD against CPU references. | `ctest --preset dev --no-tests=error -R '^startup_compute_gather_l'` |
+| Startup compute buffer atomics | Dispatch [gfx1013 32-bit MUBUF raw buffer atomics](docs/experiments.md#startup-compute-raw-buffer-atomics) with thread contention, `glc` old-value returns, `cmpswap` order, and `EXEC` masking. | `ctest --preset dev --no-tests=error -R '^startup_compute_buffer_atomics'` |
+| gfx1030 image loads | Lower [typed RGBA32 and packed RGBA8 2D reads](docs/experiments.md#gfx1030-2d-image-loads), including explicit mip levels, with 32-bit or `a16` addresses and nonzero `dmask` values. Compare the UAV readback against a CPU reference. | `ctest --preset dev --no-tests=error -R '^compute_store_aot_mimg_(load|mip|packed)_'` |
+| gfx1030 image queries | Lower [2D mip dimensions and level count](docs/experiments.md#gfx1030-2d-image-resource-queries) for `image_get_resinfo`. | `ctest --preset dev --no-tests=error -R '^compute_store_aot_mimg_resinfo_'` |
+| gfx1030 MSAA image load | Lower [`image_msaa_load` for 4× `R32_UINT` 2D input](docs/experiments.md#gfx1030-4-sample-image-load). Compare the four samples per pixel and the untouched UAV words against a CPU reference. | `ctest --preset dev --no-tests=error -R '^compute_store_aot_mimg_msaa_'` |
+| gfx1030 2D image gathers | Lower [non-comparison single-channel gathers](docs/experiments.md#gfx1030-2d-image-gathers), including signed offsets and fixed mip selection. Check all four returned taps against a CPU reference. | `ctest --preset dev --no-tests=error -R '^pixel_aot_gather_'` |
+| gfx1030 2D comparison gathers | Lower [depth comparison gathers](docs/experiments.md#gfx1030-2d-comparison-gathers) with signed offsets and fixed mip selection and check the four per-tap predicates. | `ctest --preset dev --no-tests=error -R '^pixel_aot_compare_gather_'` |
+| gfx1030 image stores | Lower [typed RGBA32 and packed RGBA8 2D writes](docs/experiments.md#gfx1030-2d-image-stores), including fixed explicit mip levels and sparse `dmask` values. Compare all mip levels against a CPU reference. | `ctest --preset dev --no-tests=error -R '^compute_store_aot_mimg_store_'` |
+| gfx1030 image atomics | Lower [non-returning arithmetic, bitwise, min/max, exchange and compare-store atomics on scalar 2D integer UAVs](docs/experiments.md#gfx1030-2d-integer-image-atomics). Compare all mips, including controls for signedness and compare operand order. | `ctest --preset dev --no-tests=error -j 1 -R '^compute_store_aot_mimg_atomic_(integer|minmax|exchange)_'` |
+| gfx1030 image counters | Lower [bounded increment and decrement](docs/experiments.md#gfx1030-2d-image-counters) on scalar 2D UAVs. Compare boundary values, contended updates and untouched texels. | `ctest --preset dev --no-tests=error -j 1 -R '^compute_store_aot_mimg_atomic_counter_'` |
+| gfx1030 float image atomics | Lower [compare-swap, min and max for finite-normal binary32](docs/experiments.md#gfx1030-2d-float-image-atomics) on scalar 2D UAVs. | `ctest --preset dev --no-tests=error -j 1 -R '^compute_store_aot_mimg_atomic_float_'` |
+| Startup scalar sign-extend and conditional move | Translate [`s_sext_i32_i8/i16`, `s_cmov_b32/b64` and `s_cmovk_i32`](docs/experiments.md#startup-scalar-sign-extend-and-conditional-move) in the startup shader translator. CPU evaluation only; no Windows/D3D12 validation yet. | `python3 -B tests/startup_gfx2hlsl_s_sext_cmov_check.py` |
+| Startup compute masked bit count | Compare [gfx1013 low- and high-half mask counts](docs/experiments.md#startup-compute-masked-bit-count) across two 32-thread groups on WARP and hardware. | `ctest --preset dev --no-tests=error -R '^startup_gfx2hlsl_compute_(controls\|(mbcnt_)?(warp\|hardware))$'` |
+| Startup calculated shader branches | Resolve [statically proven PC-relative targets](docs/experiments.md#startup-translator-statically-proven-calculated-branches) with source-built CFG and arithmetic controls. No GPU readback yet. | `python3 -B tests/startup_gfx2hlsl_calculated_target_check.py` |
+| gfx1030 formatted D16 UINT reads | Lower [indexed `buffer_load_format_d16_*` with caller-declared RGBA16 UINT](docs/experiments.md#indexed-gfx1030-formatted-d16-uint-buffer-reads) and verify packed channels in the UAV readback. | `ctest --preset dev --no-tests=error -R '^compute_store_aot_mubuf_load_format_d16_'` |
+| gfx1030 raw D16 reads | Lower [indexed D16 byte and short MUBUF loads](docs/experiments.md#indexed-gfx1030-raw-d16-reads) and verify that the other VGPR half stays unchanged. | `ctest --preset dev --no-tests=error -R '^compute_store_aot_mubuf_d16_'` |
+| gfx1030 formatted UINT buffer reads | Lower [indexed `buffer_load_format_*` with caller-declared RGBA32 UINT](docs/experiments.md#indexed-gfx1030-formatted-uint-buffer-reads) and verify one to four channels in the UAV readback. | `ctest --preset dev --no-tests=error -R '^compute_store_aot_mubuf_format_'` |
+| gfx1030 formatted D16 UINT writes | Lower [indexed packed `buffer_store_format_d16_x/xy/xyzw`](docs/experiments.md#indexed-gfx1030-formatted-d16-uint-buffer-writes) and verify the untouched halfword and record padding. The experimental `xyz` form requires a caller-verified W-preservation contract. | `ctest --preset dev --no-tests=error -R '^compute_store_aot_mubuf_store_format_'` |
+| gfx1030 formatted UINT buffer writes | Lower [indexed `buffer_store_format_*` with matching caller-declared UINT texels](docs/experiments.md#indexed-gfx1030-formatted-uint-buffer-writes) and compare full UAV readback with a CPU reference. | `ctest --preset dev --no-tests=error -R '^compute_store_aot_mubuf_store_format_'` |
+| Descriptor-format buffer loads | Lower [gfx1013 indexed `buffer_load_format_x/xy/xyz/xyzw` and the d16 forms](docs/experiments.md#descriptor-format-buffer-loads), reading the GFX10 or legacy format from V# word 3 at run time with integer-exact conversions. An unsupported format or opcode width leaves the output unwritten. The descriptor itself is still static. | `ctest --preset dev --no-tests=error -R '^compute_store_aot_descriptor_load_format_'` |
+| Heap-view buffer loads | Lower [gfx1013 indexed `buffer_load_format_xy/xyzw` from a run-time view record](docs/experiments.md#heap-view-buffer-loads): base, stride, `num_records` and format come from the record at a chosen slot. An index past `num_records` reads zero; a view that is not live, a bad slot or a bad format leaves the output unwritten. The record table is a side table inside t0; the SM 6.6 heap lookup is not wired yet. | `ctest --preset dev --no-tests=error -R '^compute_(store_aot_heap_view_load_\|heap_view_controls$)'` |
+| Descriptor-format buffer stores | Lower [indexed `buffer_store_format_x/xy/xyz/xyzw` and the d16 forms](docs/experiments.md#descriptor-format-buffer-stores), reading the GFX10 or legacy format from V# word 3. Unknown formats are refused. | `ctest --preset dev --no-tests=error -R '^compute_store_aot_descriptor_store_format_'` |
+| gfx1030 depth-comparison sampling | Lower [2D comparison samples with and without offsets](docs/experiments.md#gfx1030-2d-comparison-sampling). | `ctest --preset dev --no-tests=error -R '^pixel_aot_compare_sample_' -V` |
+| gfx1030 comparison sample gradients | Lower [2D comparison samples with explicit FP32 or G16 gradients](docs/experiments.md#gfx1030-2d-comparison-sample-gradients) and optional signed offsets for a two-mip point-filtered view. | `ctest --preset dev --no-tests=error -j 1 -R '^pixel_aot_compare_grad_' -V` |
+| gfx1030 comparison sample LOD and bias | Lower [2D comparison samples with explicit LOD or instruction bias](docs/experiments.md#gfx1030-2d-comparison-sample-lod-and-bias) for two point-filtered mips, with optional signed offsets. | `ctest --preset dev --no-tests=error -j 1 -R '^pixel_aot_compare_lod_' -V` |
+| gfx1030 pixel sampling offsets | Lower [four 2D sample offset forms](docs/experiments.md#offline-pixel-shader-recompilation) with a known packed XY displacement. | `ctest --preset dev --no-tests=error -R '^pixel_aot_sample_offset_' -V` |
+| Native graphics scalar loads | Lower [GFX10 read-only scalar loads with DLC and GLC](docs/experiments/native-graphics-smem-addressing.md) using the existing root SRV and descriptor-table bindings. | `ctest --preset dev --no-tests=error -j 1 -R '^native_graphics_smem_addressing_' -V` |
+| gfx1030 coarse-gradient pixel sampling | Lower [four 2D coarse-gradient forms](docs/experiments.md#gfx1030-2d-explicit-and-coarse-gradient-sampling) with statically known finite slopes. | `ctest --preset dev --no-tests=error -R '^pixel_aot_sample_coarse_gradient_' -V` |
+| gfx1030 explicit-gradient pixel sampling | Lower [four 2D gradient sample forms](docs/experiments.md#offline-pixel-shader-recompilation), including packed binary16 slopes and immediate offsets. | `ctest --preset dev --no-tests=error -R '^pixel_aot_sample_gradient_' -V` |
+| Shader census | [Distinguish archive records, header digests and cache-index entries](docs/experiments.md#reporting-shader-census-populations) before choosing a coverage denominator. | `ctest --preset dev --no-tests=error -R "^shader_metadata_census$" -V` |
+| Compute container index | [Correlate local slot 67 requests with archive candidates](docs/experiments.md#local-compute-container-index) and report repeated records and ambiguous matches. | `python -B tests/compute_container_index_check.py` |
+| Shader effect metadata | Inventory the [candidate programs for a named SGD5 effect](docs/experiments.md#candidate-programs-for-a-named-sgd5-effect) using independently located archive ranges. | `ctest --preset dev --no-tests=error -R "^sgd5_effect_candidates$" -V` |
+| gfx1030 image LOD query | Lower [clamped and raw 2D LOD queries](docs/experiments.md#gfx1030-2d-image-lod-queries) for `image_get_lod` in pixel shaders. | `ctest --preset dev --no-tests=error -R '^pixel_aot_get_lod_'` |
+| Pipeline readiness | Join explicit pipeline references to the native shader manifest and optionally probe pixel and mesh lowering. [Inputs and WARP control](docs/experiments.md#pipeline-readiness-from-shader-manifests) | `ctest --preset dev -R '^pso_' -V` |
+| D3D12 and ray tracing | Compare the CPU reference, custom BVH shader and DXR on another adapter. Record the driver and native wave width. | `ctest --preset dev -R '^bvh_(differential\|wave64)_hardware$' -V` |
+| Upscaler memory accounting | Compare [post-query counter writes](docs/experiments.md#upscaler-working-set-counter-updates) on success and failure. | `ctest --preset dev --no-tests=error -R 'working_set_delta$'` |
+| Windows runtime | Add a source-built allocation case with a measurable Windows result. | `ctest --preset dev -R 'era_heap\|desktop_memory_query'` |
+| PE tooling | Reproduce an import-resolution edge case with a DLL or EXE built from source. | `ctest --preset dev --no-tests=error -R 'static_exe_intake\|conditional_import_paths\|bundled_export_forwarders'` |
+| Load-config dispatch | Compare a callback pointer stored in a read-only load-config field and a linker-produced CFG callback across Windows and `pe_map`. | `ctest --preset dev --no-tests=error -R '^cpu_native_load_(dispatch\|config_callback)$' -V` |
+| Build and documentation | Try the first build from a clean clone. Identify the first missing prerequisite or unclear instruction. | Use the three-test command above. |
+
+[Full experiment notes and reproduction commands](docs/experiments.md)
+
+## Run the GPU check
+
+Download the Windows x64 GPU check and SHA-256, verify and extract the ZIP, then run this in PowerShell from the extracted folder. The package contains its own shaders and needs no compiler, console or game files.
+
+```powershell
+.\Run-GpuCheck.ps1
+```
+
+With a package built from current source, use `.\Run-GpuCheck.ps1 -Adapter Radeon` to select a hardware adapter by part of its name. For source builds, set `XBOX2WINDOWS_ADAPTER` before running CTest.
+
+Review `gpu-report-hardware.md` and attach its full contents to a GPU report issue. Reports with a failure or capability skip are welcome. [Package instructions](tools/gpu-check/README.md)
+
+### Hardware coverage
+
+Results are grouped by adapter. Open a report for the driver, build and any capability skips.
+
+<details>
+<summary>Show adapter results and original reports</summary>
+
+| Adapter or backend | Default native lanes | Forced wave64 | BVH differential | Evidence |
+|---|---:|---|---|---|
+| NVIDIA GeForce RTX 2060 | 32 | Skipped | 408 queries passed | [Maintainer baseline](docs/experiments.md#independent-bvh-checks-on-pc) · 32.0.16.2124 report, debug layer enabled |
+| NVIDIA GeForce RTX 3070 (driver 32.0.16.1088) | 32 | Skipped, lane range 32–32 | 408 queries passed | RTX 3070 report · 32.0.16.2101 report · Independent 32.0.16.2101 run, source build at b860dd5 · Independent 32.0.16.1088 run, Windows 10 · 32.0.16.1742 report by @hencydsouza, debug layer enabled · 32.0.16.1656 report by @upipibi, source 2f7fd28, debug layer enabled |
+| NVIDIA GeForce RTX 3070 Ti | 32 | Skipped, lane range 32–32 | 408 queries passed | 32.0.16.1692 report, debug layer enabled · 32.0.16.1742 report, Windows build 26200 · 32.0.16.2114 report by @Maxim-Root, debug layer enabled · 32.0.16.1088 (610.88) report by @wanchudao |
+| NVIDIA GeForce RTX 4060 Laptop GPU | 32 | Skipped | 408 queries passed | Second maintainer workstation · Independent Windows run, driver 32.0.16.2124 · 32.0.16.1742 report · 32.0.16.1091 report, debug layer enabled · 32.0.16.2124 report by @vfd9654, debug layer unavailable |
+| NVIDIA GeForce RTX 5070 | 32 on every run | Skipped on every run, lane range 32–32 | 408 queries passed per run | 32.0.16.1692, debug layer unavailable · 32.0.16.2135 retest, debug layer enabled · 32.0.16.2124 report · 32.0.16.1686 report · Independent 32.0.16.2135 run · 38.0.1.104 report |
+| AMD Radeon RX 6600 (driver 32.0.21045.16010) | 32 | Passed, 64 lanes; skipped, Shader Model 6.5 on build 19044 | 408 queries passed | RX 6600 report · 32.0.11037.4004 retest · 32.0.21045.29003 report · 32.0.21030.2001 report, Windows 10 build 19044 · 31.0.22017.3004 report · Independent 32.0.21045.29003 run, Windows build 26300 |
+| AMD Radeon RX 6750 XT (driver 32.0.21045.29003) | 32 | Passed, 64 lanes | 408 queries passed | RX 6750 XT report |
+| AMD Radeon RX 6800 XT (driver 32.0.21043.5001) | 32 | Passed, 64 lanes | 408 queries passed | RX 6800 XT report · 32.0.21045.29003 report · 32.0.21045.29003 report, Windows build 26300.10075, debug layer unavailable |
+| AMD Radeon RX 9070 (driver 32.0.22042.14002) | 64 | Passed, 64 lanes | 408 queries passed | RX 9070 report · 32.0.32029.2010 report |
+| AMD Radeon RX 9070 XT (driver 32.0.32015.16001) | 64 | Passed, 64 lanes; lane range 32–64 | 408 queries passed | RX 9070 XT report · 32.0.32029.2010 retest, D3D12 warning 989 · 32.0.32015.16001 report · 32.0.32015.7029 report · 32.0.32029.2010 report · 32.0.32029.2010 run 3 · 32.0.32029.2010 run 4 · 32.0.32029.2010 run 5 · 32.0.32015.12012 report · 32.0.32029.2010 source build at bc24dfd · 32.0.32029.2010 run 6, debug layer enabled · 32.0.31044.16 source build, debug layer enabled · 32.0.32015.7029 report, debug layer enabled · 32.0.32029.2010 source build at 49f53ae6, Windows build 26200.9974, debug layer unavailable |
+| NVIDIA GeForce RTX 4060 Ti (driver 32.0.16.1742) | 32 | Skipped, lane range 32–32 | 408 queries passed | Hardware report · 32.0.16.2124 report |
+| AMD Radeon RX 7900 GRE (driver 32.0.32015.7029) | 32 | Passed, 64 lanes | 408 queries passed | Hardware report |
+| AMD Radeon RX 7900 XT (driver 32.0.32029.2010) | 32 | Skipped, Shader Model 6.6 unavailable (capped at 6.5 on Windows 10 build 19045) | 408 queries passed | Windows 10 report, debug layer unavailable |
+| NVIDIA GeForce RTX 4070 Ti SUPER (driver 32.0.16.1088) | 32 | Skipped, lane range 32–32 | 408 queries passed | Hardware report · 32.0.15.7270 report, Windows 10 |
+| NVIDIA GeForce RTX 4070 Ti SUPER (driver 32.0.16.2101) | 32 | Skipped, lane range 32–32 | 408 queries passed | Source build at 3174eb3, debug layer enabled |
+| NVIDIA GeForce RTX 5080 (driver 32.0.16.2124) | 32 | Skipped, lane range 32–32 | 408 queries passed | Hardware report · 32.0.16.1088 report · 32.0.16.1664 report · Independent run, same driver · 32.0.16.1692 report · 32.0.16.1714 report · 32.0.16.2114 report, debug layer enabled, adapter filter RTX 5080 |
+| NVIDIA GeForce RTX 5080 Laptop GPU (driver 32.0.15.8142) | 32 | Skipped, lane range 32–32 | Passed | Package report by ChazY11 |
+| Intel Arc 140T (driver 32.0.101.8132) | 32 | Skipped, lane range 8–32 | Passed | Package report by ChazY11 |
+| AMD Radeon RX 9060 XT (driver 32.0.32029.2010) | 64 | Passed, 64 lanes; skipped, Shader Model 6.5 on build 19045 | 408 queries passed | Hardware report · Independent run, same driver · Third run, same driver · 32.0.31036.15 report · Fourth run, same driver · 32.0.31044.16 report, debug layer enabled · 32.0.31035.1003 report, debug layer enabled · 32.0.32029.2010 report, debug layer enabled · 32.0.32015.16001 report · 32.0.32029.2010 report, source def386a · 32.0.32029.2010 report, source 0f0c3eb · 32.0.32029.2010 report, Windows 10 build 19045, debug layer enabled, Shader Model 6.5 |
+| NVIDIA GeForce RTX 4060 (driver 32.0.16.1088) | 32 | Skipped, lane range 32–32 | 408 queries passed | Hardware report · 32.0.16.2124 report · Independent 32.0.16.2124 run by FZNull · Independent 32.0.16.1088 run · 32.0.16.2124 report, Windows build 19045.7846, debug layer enabled · 32.0.15.9579 report, Windows build 26100.9711 |
+| NVIDIA GeForce RTX 4050 Laptop GPU (driver 32.0.16.1088) | 32 | Skipped, lane range 32–32 | 408 queries passed | Hardware report · 32.0.16.2114 report |
+| NVIDIA GeForce RTX 2060 SUPER (driver 32.0.16.2124) | 32 | Skipped, lane range 32–32 | 408 queries passed | Windows hardware report |
+| NVIDIA GeForce RTX 3060 (driver 32.0.16.2124) | 32 | Skipped, lane range 32–32 | 408 queries passed | Windows hardware report · 32.0.16.2101 retest, device 2503 · 32.0.15.9636 GPU passthrough retest · 32.0.16.1714 report · Independent 32.0.16.2124 run, Windows 10 · 32.0.16.1742 report, Windows build 19045, debug layer enabled |
+| Intel Arc B570 (driver 32.0.101.9175) | 32 | Skipped, lane range 16–32 | 408 queries passed | Windows hardware report |
+| AMD Radeon RX 6600 LE | 32 | Skipped, Shader Model 6.5 | 408 queries passed | 32.0.21045.29003 report |
+| NVIDIA GeForce RTX 3080 Ti | 32 | Skipped, lane range 32–32 | 408 queries passed | 32.0.16.1742 report · 32.0.16.1088 report |
+| NVIDIA GeForce RTX 4070 SUPER | 32 | Skipped, lane range 32–32 | 408 queries passed | 32.0.16.2135 report · 32.0.16.2114 report · 32.0.16.1742 source build at ccfa703 · 32.0.16.1088 report · 32.0.16.2124 report, debug layer enabled · Independent 32.0.16.2124 run, debug layer enabled · Third 32.0.16.2124 run, debug layer enabled |
+| NVIDIA GeForce GTX 1080 Ti | 32 | Skipped, lane range 32–32 | Skipped, DXR tier 1.0 | 32.0.15.8266 report |
+| AMD Radeon RX 6700 | 32 | Passed, 64 lanes | 408 queries passed | 32.0.21045.16010 report |
+| NVIDIA GeForce RTX 5060 | 32 | Skipped, lane range 32–32 | 408 queries passed | 32.0.16.1742 report · 32.0.16.1656 report · 32.0.16.2114 report · 32.0.16.1074 report · 32.0.16.2124 report, Windows 10, debug layer enabled · 32.0.16.2101 report · 32.0.16.2124 report, Windows build 26200.7922, debug layer enabled |
+| NVIDIA GeForce RTX 4090 | 32 | Skipped, lane range 32–32 | 408 queries passed | 32.0.16.2135 report · 32.0.16.1088 report |
+| NVIDIA GeForce RTX 3080 Ti Laptop GPU | 32 | Skipped, lane range 32–32 | 408 queries passed | 32.0.16.2135 report |
+| AMD Radeon RX 6700 XT | 32 | Passed, 64 lanes; skipped at SM 6.5 on 32.0.21045.9003 | 408 queries passed | 32.0.21045.16010 report · 32.0.21045.29003 report, debug layer enabled · Independent 32.0.21045.29003 run · 32.0.21045.9003 report, debug layer enabled · 32.0.21045.29003 report, Windows build 26300.10075, debug layer enabled |
+| NVIDIA GeForce RTX 4090 Laptop GPU | 32 | Skipped, lane range 32–32 | 408 queries passed | 32.0.16.1656 report · 32.0.16.2124 report, debug layer enabled |
+| NVIDIA GeForce RTX 5070 Ti | 32 | Skipped, lane range 32–32 | 408 queries passed | 32.0.16.2124 report · Independent 32.0.16.2124 run · 32.0.16.1664 report · 32.0.16.1742 report · 32.0.16.1714 report, debug layer enabled · 32.0.16.2101 report · 32.0.16.2124 report by @alecselle, debug layer enabled |
+| NVIDIA GeForce RTX 5050 | 32 | Skipped, lane range 32–32 | 408 queries passed | 32.0.16.2101 report |
+| AMD Radeon RX 7800 XT | 32 on every run | Skipped on Windows 10 runs capped at Shader Model 6.5. Passed with 64 lanes in the other reports | 408 queries passed per run | 32.0.32015.16001 report, Windows 10 build 19045 · 32.0.32029.2010 report, debug layer enabled · Independent 32.0.32029.2010 run · 32.0.32015.7029 report · 32.0.32015.16001 report, build 26300, debug layer enabled · Third 32.0.32029.2010 run, debug layer enabled · 32.0.32029.2010 report, Windows 10 build 19045, Shader Model 6.5 · 32.0.32029.2010 report, Windows build 26300.10075, debug layer enabled · 32.0.32029.2010 report, Windows 10 build 19045.6466, debug layer enabled, Shader Model 6.5 |
+| NVIDIA GeForce GTX 1070 | 32 | Skipped, lane range 32–32 | Skipped, DXR tier 1.0 | 32.0.15.8180 report · 32.0.15.8278 report, debug layer enabled · 32.0.15.8266 report, debug layer enabled |
+| AMD Radeon RX 6650 XT | 32 | Passed, 64 lanes; skipped, Shader Model 6.5 on build 19045 | 408 queries passed | 32.0.21016.1010 report · 32.0.21045.16010 report · 32.0.21045.29003 report by Stac, debug layer enabled · Independent 32.0.21045.16010 run, Windows 10 build 19045 |
+| NVIDIA GeForce RTX 3080 | 32 | Skipped, lane range 32–32 | 408 queries passed | 32.0.16.1088 report · 32.0.16.2124 report · Independent 32.0.16.2124 run · Independent 32.0.16.1088 run, source build at bc24dfd · Independent 32.0.16.1088 run on Windows 26200.9974 · 32.0.15.9174 report, debug layer enabled · 32.0.16.2140 report |
+| NVIDIA GeForce RTX 3060 Ti | 32 on every run | Skipped on every run, lane range 32–32 | 408 queries passed per run | 32.0.16.2101 report · 32.0.16.1742 report · Independent 32.0.16.2101 run · 32.0.16.1088 report · Independent 32.0.16.1088 run |
+| Intel Arc B580 | 32 | Skipped, lane range 16–32 | 408 queries passed per run | 32.0.101.9175 report · Independent run, same driver |
+| AMD Radeon RX 5700 XT | 32 | Passed, 64 lanes | Skipped, DXR unsupported | 32.0.21045.29003 report · 32.0.21045.29003 report, Windows build 26300.10075 |
+| NVIDIA GeForce RTX 3050 | 32 | Skipped, lane range 32–32 | 408 queries passed | 32.0.16.2114 report · 32.0.16.2135 report |
+| AMD Radeon RX 7600 | 32 | Passed, 64 lanes | 408 queries passed | 32.0.31021.5001 report · 32.0.31035.1003 report · 32.0.32015.7029 report · Independent 32.0.32015.7029 run · 32.0.32029.2010 report, debug layer enabled |
+| Radeon RX 570 Series | 64 | Skipped, Shader Model 6.5 | Skipped, DXR unsupported | 31.0.21029.6002 report |
+| AMD Radeon RX 6900 XT | 32 | Passed, 64 lanes | 408 queries passed | 32.0.21043.19003 report · 32.0.21045.5002 report |
+| NVIDIA GeForce GTX 1660 Ti | 32 | Skipped, lane range 32–32 | Skipped, DXR tier 1.0 | 32.0.16.2124 report |
+| NVIDIA GeForce RTX 4070 | 32 | Skipped, lane range 32–32 | 408 queries passed | 32.0.16.1714 report · 32.0.16.2124 report · Independent 32.0.16.2124 run, source build at b7f7e3f · 32.0.16.2114 retest, Windows 11 build 26300.9711 · 32.0.16.2124 report, Windows build 26300.10075 · 32.0.16.1742 report, Windows build 26200.9974, debug layer enabled |
+| NVIDIA GeForce RTX 2080 | 32 | Skipped, lane range 32–32 | 408 queries passed | 32.0.16.1088 report · 32.0.16.2124 report, device 1e82, full source-built suite at 14e5456 |
+| NVIDIA GeForce RTX 4080 | 32 | Skipped, lane range 32–32 | 408 queries passed | 32.0.16.2124 report |
+| NVIDIA GeForce RTX 5090 | 32 | Skipped, lane range 32–32 | 408 queries passed per run | 32.0.16.2124 report · Full source-built hardware suite at ee39536 · Independent run, same driver · 32.0.16.2114 report, debug layer enabled |
+| AMD Radeon(TM) Graphics (Ryzen 5 7600 and 7600X, device 164e) | 32 | Passed, 64 lanes | 408 queries passed | 32.0.21045.29003 report, package built from #116 at c659916 · 32.0.13066.12 source build at bc24dfd, Ryzen 5 7600X |
+| NVIDIA GeForce GTX 1070 Ti | 32 | Skipped, lane range 32–32 | Skipped, DXR tier 1.0 | 32.0.15.8266 report |
+| NVIDIA GeForce RTX 5070 Ti Laptop GPU | 32 | Skipped, lane range 32–32 | 408 queries passed | 32.0.16.2135 report |
+| NVIDIA GeForce RTX 3050 Ti Laptop GPU | 32 | Skipped, lane range 32–32 | 408 queries passed | 32.0.16.2101 report · 32.0.15.9597 report |
+| AMD Radeon RX 6600 XT | 32 | Skipped, Shader Model 6.5 on build 19045; passed, 64 lanes on build 26200 | 408 queries passed per run | 32.0.21045.29003, Windows build 19045 report · 32.0.21045.29003, Windows build 26200 report · 32.0.21043.19003, Windows build 19045.5487 |
+| NVIDIA GeForce RTX 5060 Ti | 32 | Skipped, lane range 32–32 | 408 queries passed per run | 32.0.16.2101 report · 32.0.16.1714 report · 32.0.16.2124 report · Independent 32.0.16.2124 run by abilliontokens · 32.0.16.1088 report · 32.0.16.2114 report · 32.0.16.2140 report, Windows build 26300.9974 |
+| Radeon RX 590 Series | 64 | Passed, 64 lanes | Skipped, DXR unsupported | 31.0.21923.11000 report · 31.0.21923.1000 report, adapter filter RX 590 |
+| NVIDIA GeForce RTX 4070 Ti | 32 | Skipped, lane range 32–32 | 408 queries passed per run | 32.0.16.1088 report · Independent run, same driver · 32.0.16.2135, Windows build 26200.8655, debug layer enabled · 32.0.16.2140, Windows build 26300.10075 |
+| AMD Radeon(TM) Graphics (device 1506) | 32 | Passed, 64 lanes | 408 queries passed | 32.0.21045.29003 report, Windows build 26300.10075, debug layer enabled |
+| AMD Radeon(TM) Graphics (device 164c) | 64 | Passed, 64 lanes | Skipped, DXR unsupported | 31.0.21925.1001 report |
+| NVIDIA GeForce GTX 1660 SUPER | 32 | Skipped, lane range 32–32 | Skipped, DXR tier 1.0 | 32.0.16.2101 report · 32.0.16.1062 report, debug layer enabled |
+| NVIDIA GeForce RTX 2070 with Max-Q Design | 32 | Skipped, lane range 32–32 | 408 queries passed | 32.0.15.8129 report, debug layer unavailable |
+| NVIDIA GeForce RTX 2070 SUPER | 32 | Skipped, lane range 32–32; Shader Model 6.5 on build 19045 | 408 queries passed | 32.0.16.1088 report, Windows 10 build 19045 · 32.0.16.2101 report, debug layer enabled |
+| NVIDIA GeForce RTX 5090 Laptop GPU | 32 | Skipped, lane range 32–32 | 408 queries passed | 32.0.16.2124 report |
+| NVIDIA GeForce RTX 3090 | 32 | Skipped, lane range 32–32 | 408 queries passed | 32.0.16.2124 report · 32.0.16.1062 report, debug layer enabled · 32.0.16.1742 report, debug layer enabled |
+| NVIDIA RTX 3500 Ada Generation Laptop GPU | 32 | Skipped, lane range 32–32 | 408 queries passed | 32.0.16.2124 report |
+| AMD Radeon Graphics (device 15bf) | 32 | Passed, 64 lanes | 408 queries passed | 32.0.32015.14001 report |
+| AMD Radeon RX 5600 XT | 32 | Passed, 64 lanes | Skipped, DXR unsupported | 32.0.21045.16010 report |
+| AMD Radeon RX 7900 XTX | 32 | Passed, 64 lanes | 408 queries passed | 32.0.32029.2010 report, debug layer enabled · Independent 32.0.32029.2010 run, source build at bc24dfd |
+| Intel Arc B390 GPU (Panther Lake) | 32 | Skipped, lane range 16–32 | 408 queries passed | 32.0.101.8509 report |
+| NVIDIA GeForce RTX 4080 SUPER | 32 | Skipped, lane range 32–32 | 408 queries passed | 32.0.16.2101 report · 32.0.16.2124 report by @MiguelMatMar · 32.0.16.1088 report, debug layer enabled · 32.0.16.1692 report, debug layer enabled, adapter filter 4080 · Independent 32.0.16.2124 run |
+| NVIDIA GeForce GTX 1650 | 32 | Skipped, lane range 32–32 | Skipped, DXR unsupported | 32.0.16.2124 report · Independent 32.0.16.2124 run |
+| NVIDIA GeForce GTX 1060 6GB | 32 | Skipped, lane range 32–32 (Shader Model 6.5 on build 19045) | 408 comparisons passed via DXR Tier 1.0 in a source build; the v0.1.0 package skips at tier 1.0 | [Tier 1.0 retest](docs/experiments.md#independent-bvh-checks-on-pc) · Original 32.0.15.6094 report · 32.0.15.8278 report, v0.1.0 package |
+| NVIDIA GeForce RTX 3050 Laptop GPU | 32 | Skipped, lane range 32–32 | 408 queries passed | 32.0.16.2124 report · 32.0.16.2114 report, debug layer enabled · 32.0.16.2124 report, device 25a5 · 32.0.16.2124 rerun, package built at 5e279b1, debug layer enabled |
+| NVIDIA GeForce RTX 3050 6GB Laptop GPU | 32 | Skipped, lane range 32–32 | 408 queries passed | 32.0.16.1062 report |
+| NVIDIA Quadro M1000M | 32 | Skipped, lane range 32–32 | Skipped, DXR unsupported | 32.0.15.7371 report, source build at f8d11ad |
+| Intel HD Graphics 530 | 16 | Skipped, lane range 16–16, Shader Model 6.5 | Skipped, DXR unsupported | 31.0.101.2111 report, source build at f8d11ad |
+| NVIDIA GeForce RTX 3060 Laptop GPU | 32 | Skipped, lane range 32–32 | 408 queries passed | 32.0.16.1742 report, source build at f8d11ad · 32.0.16.2124 report, device 2560 · Independent 32.0.16.2124 run, debug layer enabled · 32.0.16.1714 report · 32.0.16.2124 report on Windows 26200.9974, debug layer enabled · 32.0.16.2101 report, adapter filter NVIDIA, debug layer unavailable |
+| Intel UHD Graphics (Core i5-12450HX, device 468b) | 16 | Skipped, lane range 16–16 | Skipped, DXR unsupported | 32.0.101.7026 report by @romanv9, package built at b42888d |
+| Radeon RX 5700 | 32 | Passed, 64 lanes | Skipped, DXR unsupported | 32.0.21045.29003 report |
+| AMD Radeon(TM) Graphics (Ryzen 7 9800X3D, device 13c0) | 32 | Passed, 64 lanes | 408 queries passed | 32.0.13018.6 report, source build at 4b740f9, debug layer enabled |
+| NVIDIA Quadro RTX 3000 | 32 | Skipped, lane range 32–32 | 408 queries passed | 32.0.16.2114 report by littlefurian |
+| NVIDIA GeForce RTX 5060 Laptop GPU | 32 | Skipped, lane range 32–32 | 408 queries passed | 32.0.15.9215 report |
+| NVIDIA GeForce GTX 1660 | 32 | Skipped, lane range 32–32 | Skipped, DXR tier 1.0 | 32.0.16.2124 report |
+| AMD Radeon RX 6600M | 32 | Skipped, Shader Model 6.5 | 408 queries passed | 32.0.21045.29003 report, Windows 10 build 19045 |
+| AMD Radeon RX 7700 XT | 32 | Passed, 64 lanes | 408 queries passed | 32.0.32029.2010 report |
+| Intel Arc A770 (driver 32.0.101.9175) | 32 (16 on direct run) | Skipped, lane range 8–32 | 408 queries passed per run | Two runs by @Alexofbulgaria, debug layer unavailable |
+| Intel Arc A380 | 16 | Skipped, lane range 8–32 | 408 queries passed | 32.0.101.9150 report, debug layer unavailable |
+| NVIDIA GeForce RTX 3090 Ti | 32 | Skipped, lane range 32–32 | 408 queries passed | 32.0.16.2140 report, debug layer enabled |
+| Microsoft WARP (software) | 4 | Skipped | 408 queries passed | [Maintainer baseline](docs/experiments.md#independent-bvh-checks-on-pc) · 10.0.26100.9711 report · Independent 10.0.26100.9711 run · 10.0.26100.9711 source build at bc24dfd · 10.0.26100.9818 report · Independent 10.0.26100.9818 run |
+
+Under Linux translation layers (Wine or Proton with vkd3d-proton), Mesa RADV on an AMD Ryzen 5 integrated GPU, an RX 9070 XT reported by @barbiscool and an RX 570 passed all forced-wave64 groups with zero mismatches; RADV defaults to 32-lane waves on the 9070 XT where Windows drivers default to 64. On the RX 570, vkd3d-proton exposes Shader Model 6.6, so forced wave64 ran where the Windows row skips at Shader Model 6.5; the BVH differential skipped at DXR tier 0. NVIDIA translation-layer runs on an RTX 4070, RTX 5060 Ti and RTX 3060 reported a 32-lane maximum, skipped forced wave64 and passed 408 BVH comparisons. A GTX 750 Ti also reported a 32-lane maximum and skipped forced wave64; its BVH differential skipped at DXR tier 0. The RX 570 and GTX 750 Ti reports show DXVK's placeholder driver 35.0.65535.65535 in the adapter line and name the physical card in the comment.
+
+An earlier batch at commit `def386a` covered seven GPU models in eight community reports. Each Radeon completed all 38 forced-wave64 groups with zero mismatches. The RX 9070 XT, RTX 3070 and RTX 5070 driver retest reported zero D3D12 debug warnings and errors in their passing checks.
+
+Maintainers link independent results to the original report and record the adapter, driver, commit and outcome. Names or handles are added on request. The hardware-report and independent-build milestones are complete. The remaining community milestone is a fix verified by the contributor who reported the problem.
+
+</details>
+
+## License
+
+Original project code and documentation use the [MIT License](LICENSE). Third-party games, assets, SDKs and trademarks belong to their respective owners. scarlett2windows is an independent community project with no affiliation with the companies whose products it discusses.

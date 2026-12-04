@@ -1,0 +1,9 @@
+add_executable(startup_stencil_plane_writeback tests/startup_stencil_plane_writeback.cpp tests/desktop_gpu.cpp)
+target_compile_features(startup_stencil_plane_writeback PRIVATE cxx_std_17)
+target_include_directories(startup_stencil_plane_writeback PRIVATE src)
+target_link_libraries(startup_stencil_plane_writeback PRIVATE d3d12 dxgi d3dcompiler)
+
+add_test(NAME startup_stencil_plane_writeback_warp COMMAND startup_stencil_plane_writeback)
+add_test(NAME startup_stencil_plane_writeback_hardware COMMAND startup_stencil_plane_writeback hardware)
+set_tests_properties(startup_stencil_plane_writeback_warp startup_stencil_plane_writeback_hardware
+    PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
