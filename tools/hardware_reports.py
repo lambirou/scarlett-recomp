@@ -9,7 +9,7 @@ The tool reads the layout written by tools/gpu-check/Run-GpuCheck.ps1. For each 
 whose comment README.md does not link, it prints the adapter, driver, Windows build,
 source commit, debug-layer status and test results, the coverage row the report
 belongs to and suggested cells. Comments with results in another layout, such as an
-attached report file, a Linux translation-layer run, repeated test sections or
+attached report file, a non-Windows translation-layer run, repeated test sections or
 conflicting hardware and WARP labels, are listed for manual review.
 The tool makes no network requests and does not edit README.md. A maintainer still
 checks every row against the original report.
@@ -203,11 +203,11 @@ def parse_comment(comment: dict) -> tuple[list[Report], str | None]:
             return [], "report attached as a file"
         if RESULT_HINT.search(body) or HEADER_LINE.search(body) or COMMIT_LINE.search(body):
             if TRANSLATION_LAYER.search(body):
-                return [], "Linux translation-layer run; README records these in prose"
+                return [], "non-Windows translation-layer run; outside the Windows support boundary"
             return [], "results without the generated test sections"
         return [], None
     if TRANSLATION_LAYER.search(body):
-        return [], "Linux translation-layer run; README records these in prose"
+        return [], "non-Windows translation-layer run; outside the Windows support boundary"
     reports, reasons, pasted = [], [], set()
     for text in report_segments(body):
         normalized = re.sub(r"\s+", " ", text).strip()

@@ -225,7 +225,7 @@ class HardwareReportChecks(unittest.TestCase):
             (report().replace("adapter=", "gpu="), "no adapter line in the test output"),
             (report().replace("Source commit", "Commit"), "generated layout without a source commit"),
             (report() + "\nRan under Proton with vkd3d-proton.",
-             "Linux translation-layer run; README records these in prose"),
+             "non-Windows translation-layer run; outside the Windows support boundary"),
             (report().split("### Summary")[0], "results without the generated test sections"),
         ]
         comments = [comment(400 + number, body) for number, (body, _) in enumerate(cases)]
