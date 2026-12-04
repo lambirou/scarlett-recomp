@@ -4,7 +4,7 @@ Usage: run_bridge_test.py <driver.py> <spirv-as> <spirv-val> <spirv-cross> <dxc>
 
 CMake registers every bridge test through this wrapper, whether or not the tools were found, so a
 missing toolchain shows up as a skip (77) instead of an absent test. With
-X2W_REQUIRE_SPIRV_TOOLS=1, which hosted CI sets, a missing tool or a skip from the test itself
+X2W_REQUIRE_SPIRV_TOOLS=1, which local CI sets, a missing tool or a skip from the test itself
 fails instead: a green CI run then means the test actually ran.
 """
 import os

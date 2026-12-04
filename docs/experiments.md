@@ -1731,9 +1731,9 @@ The SPIR-V bridge GPU tests (`spirv_{address_window,sampler_views,ballot_extract
 need `spirv-as`, `spirv-val` and `spirv-cross`. `tools/setup-spirv-tools.ps1` builds them from pinned
 SPIRV-Tools, SPIRV-Headers and SPIRV-Cross revisions into `out/tools/spirv/bin`, where CMake looks
 first. It also searches `PATH` and `$env:VULKAN_SDK\Bin`. Without the tools, the tests are still
-registered and report a skip. Both Windows CI jobs build the pinned tools, cached by revision and MSVC
-toolset, and set `X2W_REQUIRE_SPIRV_TOOLS=1`, which turns a missing tool or a skip into a failure.
-A separate step then requires all five `_warp` tests to have passed. Physical-GPU runs stay manual.
+registered and report a skip. The [local CI procedure](../CONTRIBUTING.md#local-ci) builds the pinned
+tools and sets `X2W_REQUIRE_SPIRV_TOOLS=1`, which turns a missing tool or a skip into a failure.
+It also checks the JUnit report for every required SPIR-V bridge test on WARP. Physical-GPU runs stay manual.
 
 ```powershell
 .\tools\setup-spirv-tools.ps1

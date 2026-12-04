@@ -47,7 +47,7 @@ arrived in DXC 1.7.2212 (December 2022). The 1.6 build that ships with Windows
 SDK 10.0.22621 has no such flag, so that test reports a capability skip (77)
 instead of failing.
 
-All CI jobs run on Windows runners. Do not add non-Windows host support or stub
+Run [local CI](CONTRIBUTING.md#local-ci) on Windows. Do not add non-Windows host support or stub
 D3D12, MASM or `cl` to make a non-Windows host configure or test the project.
 
 ## Build on Windows
@@ -287,8 +287,8 @@ python -m venv out/pe-env
 ```
 
 `tests/pixel_aot_check.py binary` additionally needs LLVM with gfx1013 support
-and the local `llvm-mc`, `llvm-objcopy` and `libLLVM` paths. CI uses LLVM 15;
-newer versions may print a different `exp` spelling.
+and the local `llvm-mc`, `llvm-objcopy` and `libLLVM` paths. Use LLVM 15 to reproduce
+the baseline. Newer versions may print a different `exp` spelling.
 
 ## Run settings for packages
 

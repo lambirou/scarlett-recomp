@@ -2,7 +2,7 @@
 
 scarlett-recomp is a research project for static recompilation of Xbox Series X|S (Scarlett) code on x64 Windows. It translates selected x64 machine code to C++ and selected gfx1013 shaders to desktop DXIL. Use source-built fixtures, synthetic inputs, or public samples with a documented license.
 
-See the [build instructions](#first-build) and [contribution guide](CONTRIBUTING.md).
+See the [build instructions](#first-build), [local CI procedure](CONTRIBUTING.md#local-ci), and [contribution guide](CONTRIBUTING.md).
 
 ## Current results and open work
 
@@ -26,7 +26,7 @@ The [instruction coverage snapshot](docs/coverage/2026-12-02-shader.md) records 
 Windows builds enable Opus decoding by default. CMake uses an installed static libopus if available and otherwise
 fetches and builds pinned libopus 1.5.2. Use `-DX2W_WITH_OPUS=OFF` when configuring a build without the decoder.
 
-On x64 Windows, install Python 3.11 or newer and Visual Studio's **Desktop development with C++** workload, including x64 MSVC, CMake, Ninja, and the Windows SDK with DXC. Windows CI uses Python 3.12.
+On x64 Windows, install Python 3.11 or newer and Visual Studio's **Desktop development with C++** workload, including x64 MSVC, CMake, Ninja, and the Windows SDK with DXC.
 
 Use Windows SDK 10.0.26100 for new installations. A contributor using SDK 10.0.22621.0, MSVC 19.44 and the bundled DXC 1.6.2112.16 completed `cmake --build --preset dev`. In that run, `dxc_compile_time_gvn` failed because DXC reported `-ftime-report` as an unknown argument. The test now returns 77 for that diagnostic, so CTest reports it as skipped. See [Windows build notes](#windows-build-notes) to select a different DXC.
 
@@ -45,7 +45,7 @@ ctest --preset dev --no-tests=error -R 'desktop_root_signature|era_heap_allocati
 
 The smoke tests exercise a D3D12 root signature, heap allocation and software rendering. For just those checks, you can omit the two Python setup commands. With the Python environment installed, [run a focused experiment](#choose-an-experiment) or run the full suite with `ctest --preset dev --no-tests=error`.
 
-To build and test at /O2 as Windows CI also does, use the `release` preset in place of `dev`. Its build directory is `out/build/release`.
+To build and test at /O2, use the `release` preset in place of `dev`. Its build directory is `out/build/release`.
 
 **Inspect a source-built PE package offline:** `python -B tools/pe_package_preflight.py
 out/source-built-package app.exe --output out/pe-package-report.json` reports direct/delay
@@ -105,7 +105,7 @@ The control-flow CPU translator supports [source-built string memory transfers](
 | Static CPU recompilation | Compare leaf, chained-range and cross-function translations with their source-built originals and negative controls, including [Bink frame plane requests](docs/experiments.md#frame-plane-requests-in-binkallocateframebuffers) and the [Bink group descriptor builders](docs/experiments.md#grouped-allocation-descriptor-builders). | `ctest --preset dev --no-tests=error -R '^cpu_' -V` |
 | CPU differential fuzz | Generate 20 deterministic leaf functions from seed `0xA902`, translate them, and compare native, default and `/O2` builds over 313 inputs each. | `ctest --preset dev --no-tests=error -R '^cpu_aot_fuzz_smoke$' -V` |
 | Script states | Reproduce a parent/child lookup, an ambiguous selection or a damaged sibling link with a synthetic tree. | `ctest --preset dev --no-tests=error -R '^script_(state_literals\|path_links)$' -V` |
-| Resource metadata | Check a [relocated resource root](docs/experiments.md#relocated-resource-root) against its block directory and type schema. | `ctest --preset dev --no-tests=error -R '^resource_relocated_root$' -V` |
+| Resource metadata | Check a [relocated resource root](tests/resource_root_check.py) against its block directory and type schema. | `ctest --preset dev --no-tests=error -R '^resource_relocated_root$' -V` |
 | Texture recovery | [Check standalone BCPack BC1–BC7 reconstruction](docs/experiments/bcpack-standalone.md) or [decode MDU rANS symbols](docs/experiments.md#decoding-mdu-rans-symbol-streams) using [bcpack-rs by Ahmet Dedeler](https://github.com/Ahmet-Dedeler/bcpack-rs), or check a packed mip tail, a first refill byte, the fields of a generated BC7 block, or a resident mip drawn on the software adapter. [Look up a texture key across archives and inspect a matching descriptor](docs/experiments.md#reading-logical-ranges-and-probing-structured-resources). [Batch export TTPF textures with optional Rust kernels](docs/experiments.md#batch-export-ttpf-textures-to-dds). | `ctest --preset dev --no-tests=error -R '^(bcpack_all_formats\|startup_bcpack_storage\|bcpack_prefix_and_mip_tail\|bcpack_rans_symbols\|bc7_block_reference\|bc7_draw_warp\|resource_range_controls)$' -V` |
 | Audio metadata | Inventory stream counts, codec IDs and sample rates in a bounded [AWC sound-effect or music bank](docs/experiments.md#awc-sound-effect-format-metadata) with flag word `0xff000001` or `0xff020001`. | `ctest --preset dev --no-tests=error -R '^audio_awc_metadata$' -V` |
 | Compute shader recompilation | Translate fixed, indexed and row-pitch raw UAV stores for 1D, 2D and 3D thread groups, including an optional runtime constant buffer, and compare the complete buffer on D3D12. [Bindings and commands](docs/experiments.md#compute-uav-stores-from-a-native-container) · [Bounded gfx1030 DS lane routing](docs/experiments.md#bounded-gfx1030-ds-lane-routing) · [Private gfx1030 LDS access and updates, including 64-bit min/max and xor](docs/experiments.md#private-gfx1030-lds-word-access) | `ctest --preset dev --no-tests=error -R '^compute_store_aot_'` |

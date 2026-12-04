@@ -4,7 +4,7 @@ Packages built from the current source also test two unordered-access buffers an
 
 These synthetic Direct3D 12 tests run on x64 Windows with a D3D12 adapter. The runner covers wave operations, packed leaf construction and traversal, differential ray queries, atomic and numeric bounds, root signature roundtrips, a five-ray DXR Tier 1.0 pipeline check, and in-place DXR updates. The ZIP contains the compiled test, its PowerShell runner, source commit and MIT license. The shaders and C++ runtime are built into the test executable.
 
-1. Download the ZIP and its SHA-256 file from the project's GitHub Releases. Compare the hash with `Get-FileHash .\scarlett-recomp-GpuCheck-win-x64.zip -Algorithm SHA256`.
+1. Download the ZIP and its SHA-256 file from the project's GitHub Releases when available. From a source checkout, prepare the build dependencies and run `.\tools\package-gpu-check.ps1` to generate both files under `out/gpu-check/`. Compare the ZIP hash with `Get-FileHash .\scarlett-recomp-GpuCheck-win-x64.zip -Algorithm SHA256`.
 2. Extract the ZIP into a writable directory. If Windows blocks the downloaded script, review it and the hash first. On a personally managed PC you can unblock the verified ZIP using its **Properties > Unblock** option before extracting it.
 3. Open PowerShell in the extracted directory and run the command below.
 

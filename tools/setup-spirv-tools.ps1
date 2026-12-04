@@ -1,7 +1,6 @@
 # Build the three SPIR-V command-line tools the bridge tests need (spirv-as, spirv-val and
-# spirv-cross) from pinned source revisions into out/tools/spirv/bin. The Windows CI jobs cache
-# that directory, keyed by this file and the MSVC toolset. Locally, put the printed directory on
-# PATH before configuring, or pass it to CMake with -DSPIRV_WINDOW_AS=... and so on.
+# spirv-cross) from pinned source revisions into out/tools/spirv/bin. Configure CMake after the
+# tools are built, or pass the pinned tool paths explicitly with -DSPIRV_WINDOW_AS=... and so on.
 param(
     [string]$Destination = (Join-Path $PSScriptRoot '..\out\tools\spirv'),
     [string]$Python = 'python'

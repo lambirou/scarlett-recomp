@@ -26,13 +26,113 @@ Start with the [first build](README.md#first-build). Create the Python environme
 | `docs/experiments.md` | Older measured results, assumptions and reproduction commands. New notes go in `docs/experiments/<topic>.md`. |
 | `tests/cmake/` | One `<family>.cmake` file per test family or pull request; [CMakeLists.txt](CMakeLists.txt) includes each. See [its README](tests/cmake/README.md). |
 
-On pull requests, `Build and test on Windows` builds the smoke-test targets with `cmake --build --preset pr` and runs `ctest --preset pr --no-tests=error`. The preset selects tests for CPU translation, PE startup, memory, archive decoding and WARP rendering, including the SPIR-V bridge checks. The bridge checks can skip locally if their tools are missing; hosted CI installs the pinned tools and requires the WARP bridge checks to pass. For a strict local run, run [the pinned tool setup](tools/setup-spirv-tools.ps1) (`.\tools\setup-spirv-tools.ps1` in PowerShell) before configuring or reconfiguring, then set `$env:X2W_REQUIRE_SPIRV_TOOLS = '1'` before running CTest. Run the tests for your specific change locally and include their results in the PR.
-
-Pull requests into `cpp-migration` also build `compile_dxil` and run `native_dxil_llvm_ident_controls` on Windows to check direct DXIL generation.
-
-On `main` and manual runs, CI runs the full non-hardware suites in Debug and Release (/O2) and smoke-tests the standalone GPU package on Windows. To check a branch in both configurations before merge, select it under **Actions → Windows checks → Run workflow**. [CI workflow](.github/workflows/windows.yml)
+Run the focused tests for your change and the [local CI checks](#local-ci). Include the commands and results in your PR.
 
 Contributors supply physical GPU coverage. Record the commit, adapter and driver, Windows version, test names and debug-layer status. Include the feature tier or wave width when relevant. Report capability skips separately from passes and failures.
+
+## Local CI
+
+Run these commands from the checkout root in PowerShell 7.4 or newer on x64 Windows.
+Use Visual Studio's C++ desktop workload with MSVC, the Windows SDK with DXC,
+CMake and CTest 3.29 or newer, Ninja, Git, and Python 3.11 or newer.
+
+### Set up the shell and dependencies
+
+Use the same shell for setup and the checks below. The strict SPIR-V setting
+makes missing tools and bridge test skips fail. The configure arguments select
+the pinned binaries even if CMake previously found a different SPIR-V toolchain.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+$python = "$PWD/out/pe-env/Scripts/python.exe"
+if (-not (Test-Path -LiteralPath $python)) {
+    python -m venv out/pe-env
+}
+& $python -m pip install -r requirements-dev.txt
+.\tools\dev.ps1
+.\tools\setup-spirv-tools.ps1
+$env:X2W_REQUIRE_SPIRV_TOOLS = '1'
+$spirv = "$PWD/out/tools/spirv/bin"
+$spirvArgs = @(
+    "-DSPIRV_WINDOW_AS=$spirv/spirv-as.exe"
+    "-DSPIRV_WINDOW_VAL=$spirv/spirv-val.exe"
+    "-DSPIRV_WINDOW_CROSS=$spirv/spirv-cross.exe"
+)
+```
+
+The commands use dedicated build directories under `out/build/`. If you
+renamed or moved the checkout, use new directories because CMake caches absolute
+paths, including in dependency builds.
+
+### Pull request checks
+
+Build the targets and select the tests from the `pr` presets. Some CTest
+versions, including 3.31.6, reject the long test filter with
+`Too many parentheses`. PowerShell applies the same filter and hands CTest the
+selected names. The JUnit check requires every SPIR-V bridge test on WARP to pass.
+
+```powershell
+$build = "$PWD/out/build/local-ci-dev"
+cmake --preset dev -B $build @spirvArgs
+$presets = Get-Content -Raw CMakePresets.json | ConvertFrom-Json
+$targets = ($presets.buildPresets | Where-Object name -eq 'pr').targets
+$filter = ($presets.testPresets | Where-Object name -eq 'pr').filter.include.name
+cmake --build $build --target $targets
+$tests = ctest --test-dir $build --show-only=json-v1 | Out-String | ConvertFrom-Json
+$names = $tests.tests.name | Where-Object { $_ -cmatch $filter }
+if (-not $names) {
+    throw 'The PR filter matched no CTest tests.'
+}
+$names | Set-Content -Encoding ascii "$build/pr-tests.txt"
+ctest --test-dir $build --tests-from-file "$build/pr-tests.txt" --parallel 1 --no-tests=error --output-on-failure --output-junit "$build/pr-results.xml"
+& $python -B tests/spirv_window/require_warp_results.py "$build/pr-results.xml"
+```
+
+For a PR targeting `cpp-migration`, also check direct DXIL generation.
+
+```powershell
+cmake --build $build --target compile_dxil
+ctest --test-dir $build --no-tests=error --output-on-failure -R '^native_dxil_llvm_ident_controls$'
+```
+
+### Full Debug and Release checks
+
+Run the non-hardware suites in Debug and Release (/O2) and smoke-test the
+standalone GPU package. Run GPU tests serially to avoid adapter contention.
+The build trees contain separate JUnit reports, and the ZIP and SHA-256 file
+are written to `out/gpu-check/`.
+
+```powershell
+foreach ($preset in 'dev', 'release') {
+    $build = "$PWD/out/build/local-ci-$preset"
+    cmake --preset $preset -B $build @spirvArgs
+    cmake --build $build
+    ctest --preset $preset --test-dir $build --parallel 1 --no-tests=error -E '_hardware$' --output-junit "$build/results.xml"
+    & $python -B tests/spirv_window/require_warp_results.py "$build/results.xml"
+}
+.\tools\package-gpu-check.ps1
+```
+
+### Instruction coverage report
+
+Use the full Debug run's JUnit report and matching records, or run just the
+coverage fixtures with the `coverage` preset. The preset includes x64 and shader
+fixtures and excludes physical GPU variants.
+
+```powershell
+$build = "$PWD/out/build/local-ci-dev"
+cmake --preset dev -B $build @spirvArgs
+cmake --build $build
+ctest --preset coverage --test-dir $build --parallel 1 --no-tests=error --output-junit "$build/coverage-results.xml"
+& $python -B tools/form_coverage.py "$build/coverage-results.xml" --records "$build/form_coverage" --json out/coverage/coverage.json
+$revision = git rev-parse --short HEAD
+$windows = [Environment]::OSVersion.Version
+& $python -B tools/coverage_svg.py out/coverage/coverage.json out/coverage/dashboard.svg --source "$revision, Windows $windows, WARP"
+```
+
+Use `"$build/results.xml"` instead of `"$build/coverage-results.xml"` when
+generating the report from the full Debug run.
 
 ## Share a reproducible finding
 
@@ -103,6 +203,6 @@ To accept a review invitation, reply on the PR. Reproduce the smallest relevant 
 
 To check that a PR's tests cover its change, try a mutation: make a one-line edit to the new code that should change a result (invert a comparison, change a constant, drop a branch), rebuild, and run the tests the PR adds, changes or names in its verification. First run the same tests on the PR head without the edit, GPU tests serially: the edit counts as caught only if a test fails that passes in that first run. A build error is not a catch, and an edit that cannot change any result proves nothing. Report an edit that still passes with its exact form (`file:line`, old and new text) and a case that would catch it. Keep the edit local. Authors can list the edits they tried under Verification.
 
-The Maintainer uses the reviewer's verdict once it covers the current head and all review conversations are resolved. Merge through the PR when the required `Build and test on Windows` check passes. If review is complete and the check is still running, enable GitHub auto-merge. Record remaining follow-up work in a linked issue.
+The Maintainer uses the reviewer's verdict and the recorded local verification for the current head. Merge through the PR when the checks pass and all review conversations are resolved. Record remaining follow-up work in a linked issue.
 
 The [code of conduct](CODE_OF_CONDUCT.md) applies to issues and reviews. Use the [security reporting instructions](SECURITY.md) for a vulnerability in project code or release tooling.

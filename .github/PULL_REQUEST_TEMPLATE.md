@@ -11,6 +11,7 @@ identify the contributor task the edit helps someone complete.
 Give the commit or build, command and result. For GPU changes include the
 adapter, backend, first mismatch if any, and capability skips. If you could not
 run a check, say so and identify the missing prerequisite.
+Follow the [local CI procedure](../CONTRIBUTING.md#local-ci) for pull request checks.
 
 ## Evidence and follow-up
 

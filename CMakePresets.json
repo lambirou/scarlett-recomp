@@ -126,6 +126,19 @@
       "output": {
         "outputOnFailure": true
       }
+    },
+    {
+      "name": "coverage",
+      "inherits": "dev",
+      "displayName": "Instruction coverage fixtures",
+      "filter": {
+        "include": {
+          "name": "^(cpu_|pixel_aot_|compute_store_aot_|mesh_entry_aot_)"
+        },
+        "exclude": {
+          "name": "_hardware$"
+        }
+      }
     }
   ]
 }

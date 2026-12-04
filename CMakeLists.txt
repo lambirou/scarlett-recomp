@@ -5648,7 +5648,7 @@ if(EXISTS "${INTAKE_PYTHON}")
     find_program(SPIRV_WINDOW_VAL spirv-val HINTS ${spirv_tool_hints})
     find_program(SPIRV_WINDOW_CROSS spirv-cross HINTS ${spirv_tool_hints})
     # Registered unconditionally: without the tools the wrapper reports a skip (77) rather than the
-    # tests silently disappearing. Hosted CI sets X2W_REQUIRE_SPIRV_TOOLS=1 to turn skips into failures.
+    # tests silently disappearing. Local CI sets X2W_REQUIRE_SPIRV_TOOLS=1 to turn skips into failures.
     foreach(adapter IN ITEMS hardware warp)
         foreach(bridge IN ITEMS address_window:draw address_window_atomic:atomic address_window_signed:address_signed
                                 address_window_float:address_float address_window_vec4:address_vec4
