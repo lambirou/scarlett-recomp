@@ -198,6 +198,11 @@ public:
         return hr;
     }
 
+    HRESULT execute(ID3D12CommandQueue* queue, UINT count, ID3D12CommandList* const* lists)
+    {
+        return execute(queue, count, lists, [] {});
+    }
+
     std::vector<DrawDump> take_completed()
     {
         std::vector<DrawDump> complete;
