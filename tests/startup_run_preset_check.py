@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Check tools/startup/run_preset.py and tools/startup/run_presets.json without starting a run.
 
-Every console x OS x GPU choice must merge, name only switches that run.ps1 and run.sh really have,
+Every console x Windows version x GPU choice must merge, name only switches that run.ps1 really has,
 and give the console its ConsoleMode answer. Staging is checked on a synthetic package in a temporary
 folder: only the executable's folder's PE files are staged, and nothing in the package changes, also
-after the stand-ins are copied over the staged files the way run.ps1 and run.sh copy them.
+after the stand-ins are copied over the staged files the way run.ps1 copies them.
 Negative controls: a misspelt switch, an unknown key, a non-string value, an unknown choice, a drive
 letter that is taken and a package without an executable must each be refused.
 """
@@ -41,16 +41,13 @@ def refused(fn, what):
 
 
 def missing_flags(options):
-    """Switch names in `options` that the scripts do not define."""
+    """Switch names in `options` that run.ps1 does not define."""
     ps1 = (ROOT / "tools" / "startup" / "run.ps1").read_text(encoding="utf-8")
-    sh = (ROOT / "tools" / "startup" / "run.sh").read_text(encoding="utf-8")
     ps1_params = {m.lower() for m in re.findall(r"\]\s*\$(\w+)", ps1.split(")\n$ErrorActionPreference")[0])}
     out = []
-    for key, (ps1_flag, sh_flag, _kind) in options.items():
+    for key, (ps1_flag, _kind) in options.items():
         if ps1_flag and ps1_flag[1:].lower() not in ps1_params:
             out.append(f"{key}: run.ps1 has no {ps1_flag}")
-        if sh_flag and not re.search(rf"(^|[\s|]){re.escape(sh_flag)}([)\s|]|$)", sh, re.M):
-            out.append(f"{key}: run.sh has no {sh_flag}")
     return out
 
 
@@ -63,13 +60,13 @@ def arg_after(cmd, flag):
 presets = rp.load_presets()
 check(missing_flags(rp.OPTIONS) == [], f"launcher switches missing from the scripts: {missing_flags(rp.OPTIONS)}")
 bad = copy.deepcopy(rp.OPTIONS)
-bad["render"] = ("-Rendering", "--rendering", "switch")
-check(len(missing_flags(bad)) == 2, "control: a misspelt switch is not caught")
+bad["render"] = ("-Rendering", "switch")
+check(len(missing_flags(bad)) == 1, "control: a misspelt switch is not caught")
 
 pkg = Path("/pkg") if sys.platform != "win32" else Path("C:/pkg")
 combos = list(itertools.product(presets["os"], presets["console"], presets["gpu"]))
 check(set(presets["console"]) == {"x", "s"} and set(presets["gpu"]) == {"nvidia", "amd"}
-      and set(presets["os"]) == {"win11", "win10", "linux"}, "the choices are x/s, nvidia/amd, win11/win10/linux")
+      and set(presets["os"]) == {"win11", "win10"}, "the choices are x/s, nvidia/amd, win11/win10")
 for os_name, console, gpu in combos:
     s = rp.merge(presets, {"os": os_name, "console": console, "gpu": gpu})
     where = f"{console}/{os_name}/{gpu}"
@@ -77,20 +74,14 @@ for os_name, console, gpu in combos:
     check(s["layers"] == ["base", f"os.{os_name}", f"console.{console}", f"gpu.{gpu}"], f"{where}: layer order")
     check(all(isinstance(v, str) for v in s["env"].values()), f"{where}: env values are strings")
     check(s["env"].get("X2W_HIDE_TITLE_WINDOW") == "1", f"{where}: the title's own window is hidden")
-    host = "linux" if os_name == "linux" else "windows"
-    cmd = rp.build_command(host, s, pkg / "stage" / "t.exe", pkg, pkg / "log", pkg / "storage")
-    corpus_flag = "--interface-corpus" if host == "linux" else "-InterfaceCorpus"
+    cmd = rp.build_command(s, pkg / "stage" / "t.exe", pkg, pkg / "log", pkg / "storage")
+    corpus_flag = "-InterfaceCorpus"
     check("interface_corpus" not in s["run"] and corpus_flag not in cmd, f"{where}: no shared interface corpus")
-    if host == "linux":
-        check(cmd[1].endswith("run.sh") and "--render" in cmd, f"{where}: run.sh command")
-        check(s["env"].get("X2W_XMEM_SHARED_VIEWS") == "1", f"{where}: shared views on Linux")
-        check(arg_after(cmd, "--suspend-others") == "0", f"{where}: hook thread holding off")
-    else:
-        check(cmd[5].endswith("run.ps1") and "-Render" in cmd, f"{where}: run.ps1 command")
-        check(s["run"].get("package_drive") == "G" and "-MapDrive" not in cmd, f"{where}: package on G through subst, not -MapDrive")
-        check(arg_after(cmd, "-SuspendOthers") == "0", f"{where}: hook thread holding off")
-        check("X2W_XMEM_LAZY_COMMIT" not in s["env"], f"{where}: lazy commit stays off on Windows")
-    check(arg_after(cmd, "--storage" if host == "linux" else "-StoragePath") == str(pkg / "storage"),
+    check(cmd[5].endswith("run.ps1") and "-Render" in cmd, f"{where}: run.ps1 command")
+    check(s["run"].get("package_drive") == "G" and "-MapDrive" not in cmd, f"{where}: package on G through subst, not -MapDrive")
+    check(arg_after(cmd, "-SuspendOthers") == "0", f"{where}: hook thread holding off")
+    check("X2W_XMEM_LAZY_COMMIT" not in s["env"], f"{where}: lazy commit stays off")
+    check(arg_after(cmd, "-StoragePath") == str(pkg / "storage"),
           f"{where}: per-run storage")
 
 
@@ -128,13 +119,13 @@ mini = {"base": {"run": {"render": True}, "env": {"X2W_A": "1", "X2W_B": "1"}},
         "os": {"w": {"env": {"X2W_B": None}}}, "console": {"x": {"env": {"X2W_A": "2"}}}, "gpu": {"n": {}}}
 m = rp.merge(mini, {"os": "w", "console": "x", "gpu": "n"})
 check(m["env"] == {"X2W_A": "2"} and m["unset"] == ["X2W_B"], "a later layer overrides, null unsets")
-caller = {"X2W_A": "caller", "X2W_B": "caller", "X2W_WIN_PYTHON": "py.exe", "WINEPREFIX": "/p", "PATH": "/bin"}
+caller = {"X2W_A": "caller", "X2W_B": "caller", "X2W_WIN_PYTHON": "py.exe", "PATH": "C:\\Windows"}
 env, inherited = rp.child_env(m, caller)
-check(env == {"X2W_A": "2", "X2W_WIN_PYTHON": "py.exe", "WINEPREFIX": "/p", "PATH": "/bin"},
+check(env == {"X2W_A": "2", "X2W_WIN_PYTHON": "py.exe", "PATH": "C:\\Windows"},
       f"null removes a caller's value, layers override it, the rest is kept: {env}")
-check(inherited == {"WINEPREFIX": "/p", "X2W_WIN_PYTHON": "py.exe"}, f"caller X2W_/WINE values are recorded: {inherited}")
+check(inherited == {"X2W_WIN_PYTHON": "py.exe"}, f"caller X2W values are recorded: {inherited}")
 off = {"run": {"render": False, "translate": True, "seconds": 5}, "env": {}}
-cmd = rp.build_command("windows", off, pkg / "t.exe", pkg, pkg / "log", pkg / "storage")
+cmd = rp.build_command(off, pkg / "t.exe", pkg, pkg / "log", pkg / "storage")
 check("-Render" not in cmd and "-Translate" in cmd and arg_after(cmd, "-Seconds") == "5",
       "a switch set to false is left out, values are passed")
 refused(lambda: rp.merge(mini, {"os": "w", "console": "z", "gpu": "n"}), "an unknown console")
@@ -176,20 +167,17 @@ refused(lambda: rp.mount("G", Path(pkg_dir), run=FakeSubst(rc=1), exists=lambda 
 
 # --- staging on a synthetic package ----------------------------------------------------------
 def script_stand_ins():
-    """The stand-in names run.ps1 and run.sh copy next to the executable."""
+    """The stand-in names run.ps1 copies next to the executable."""
     ps1 = (ROOT / "tools" / "startup" / "run.ps1").read_text(encoding="utf-8")
-    sh = (ROOT / "tools" / "startup" / "run.sh").read_text(encoding="utf-8")
     m1 = re.search(r'foreach \(\$dll in ([^)]*)\)', ps1)
-    m2 = re.search(r'for dll in ([^;]*);', sh)
-    return (tuple(re.findall(r'"([^"]+)"', m1.group(1))) if m1 else (),
-            tuple(m2.group(1).split()) if m2 else ())
+    return tuple(re.findall(r'"([^"]+)"', m1.group(1))) if m1 else ()
 
 
-check(script_stand_ins() == (rp.STAND_INS, rp.STAND_INS), f"STAND_INS matches run.ps1 and run.sh: {script_stand_ins()}")
+check(script_stand_ins() == rp.STAND_INS, f"STAND_INS matches run.ps1: {script_stand_ins()}")
 
 
 def copy_stand_ins(folder):
-    """What run.ps1 (Copy-Item -Force) and run.sh (cp -f) do: an existing file is rewritten in place."""
+    """What run.ps1 (Copy-Item -Force) does: an existing file is rewritten in place."""
     for name in rp.STAND_INS:
         with open(folder / f"{name}.dll", "wb") as out:
             out.write(b"MZ stand-in")
@@ -261,7 +249,7 @@ with tempfile.TemporaryDirectory() as tmp:
           and "X2W_PRESET_CHECK_CALLER=1 (from the caller's shell)" in printed, "--print output")
     check(not (Path(tmp) / "runs").exists(), "--print creates nothing")
 
-    for host, flag in (("win11", "-InterfaceCorpus"), ("linux", "--interface-corpus")):
+    for host, flag in (("win11", "-InterfaceCorpus"),):
         args = ["--package", str(package), "--console", "s", "--gpu", "amd", "--os", host, "--print",
                 "--runs", str(Path(tmp) / "runs")]
         corpus = str(Path(tmp) / "reviewed interfaces")

@@ -14,7 +14,7 @@ requests (req_*) but no revision.txt comes from a runtime older than this check 
 A cache with no requests, or whose revisions match, prints nothing and exits with 0.
 
 --fresh moves a cache folder that is not empty aside to <cache dir>.old-<date>-<time> and prints where it went
-(exit 0), so the run starts with an empty cache. Usage errors exit with 2. The launchers (run.ps1, run.sh)
+(exit 0), so the run starts with an empty cache. Usage errors exit with 2. The launcher
 print the line as their own warning: only stdout is written, so Windows PowerShell does not take the output
 for an error.
 """
@@ -33,7 +33,7 @@ LITERALS = {
     'mesh57': re.compile(rb"b'(x2w-startup-mesh-57-[0-9]+)'"),
 }
 FIXES = ('Fix: rebuild the stand-ins from this checkout, or start with an empty shader cache '
-         '(run.ps1 -FreshShaderCache, run.sh --fresh-shader-cache, or another cache folder).')
+         '(run.ps1 -FreshShaderCache or another cache folder).')
 
 
 def translator_revisions(path):

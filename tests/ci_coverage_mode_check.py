@@ -69,12 +69,12 @@ class CoverageOnlyModeTest(unittest.TestCase):
         missing = sorted(name for name in names if not pattern.match(name))
         self.assertEqual(missing, [], f"coverage-only selection skips coverage tests: {missing}")
 
-    def test_publication_stays_bound_to_main(self):
-        publish = section(self.workflow, "  publish-coverage:", None)
-        self.assertIn("github.ref == 'refs/heads/main'", publish)
-        self.assertIn("github.repository == 'lambirou/scarlett2windows'", publish)
-        self.assertIn("(github.event_name == 'push' || github.event_name == 'workflow_dispatch')", publish)
-        self.assertIn("needs.build-and-test.result == 'success'", publish)
+    def test_workflow_has_only_windows_build_jobs(self):
+        jobs_text = self.workflow[self.workflow.index("jobs:"):]
+        jobs = re.findall(r"^  ([a-z0-9-]+):$", jobs_text, re.M)
+        self.assertEqual(set(jobs), {"build-and-test", "build-and-test-release"})
+        self.assertNotRegex(self.workflow, r"^\s+runs-on:\s+ubuntu-", re.M)
+        self.assertNotIn("publish-coverage:", self.workflow)
 
 
 if __name__ == "__main__":

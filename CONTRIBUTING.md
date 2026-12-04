@@ -25,15 +25,14 @@ Start with the [first build](README.md#first-build). Create the Python environme
 | `tools/` | Build setup and offline metadata tools. The PE fixtures live in `tests/intake/`. |
 | `docs/experiments.md` | Older measured results, assumptions and reproduction commands. New notes go in `docs/experiments/<topic>.md`. |
 | `tests/cmake/` | One `<family>.cmake` file per test family or pull request; [CMakeLists.txt](CMakeLists.txt) includes each. See [its README](tests/cmake/README.md). |
-| `tests/checks/` | Text files that add Python checks to the Linux CI jobs without editing the workflow. See [its README](tests/checks/README.md). |
 
 On pull requests, `Build and test on Windows` builds the smoke-test targets with `cmake --build --preset pr` and runs `ctest --preset pr --no-tests=error`. The preset selects tests for CPU translation, PE startup, memory, archive decoding and WARP rendering, including the SPIR-V bridge checks. The bridge checks can skip locally if their tools are missing; hosted CI installs the pinned tools and requires the WARP bridge checks to pass. For a strict local run, run [the pinned tool setup](tools/setup-spirv-tools.ps1) (`.\tools\setup-spirv-tools.ps1` in PowerShell) before configuring or reconfiguring, then set `$env:X2W_REQUIRE_SPIRV_TOOLS = '1'` before running CTest. Run the tests for your specific change locally and include their results in the PR.
 
 Pull requests into `cpp-migration` also build `compile_dxil` and run `native_dxil_llvm_ident_controls` on Windows to check direct DXIL generation.
 
-On `main` and manual runs, CI runs the full non-hardware suites in Debug and Release (/O2), generates the coverage chart and smoke-tests the standalone GPU package. To check a branch in both configurations before merge, select it under **Actions → Windows checks → Run workflow**. The Ubuntu jobs assemble gfx1013 fixtures with LLVM 15 and run the platform-independent Python checks. [CI workflow](.github/workflows/windows.yml)
+On `main` and manual runs, CI runs the full non-hardware suites in Debug and Release (/O2) and smoke-tests the standalone GPU package on Windows. To check a branch in both configurations before merge, select it under **Actions → Windows checks → Run workflow**. [CI workflow](.github/workflows/windows.yml)
 
-Contributors supply physical GPU coverage. Record the commit, adapter and driver, Windows version, test names and debug-layer status. Include the feature tier or wave width when relevant. Report capability skips separately from passes and failures. [Non-Windows host guide](docs/non-windows-hosts.md)
+Contributors supply physical GPU coverage. Record the commit, adapter and driver, Windows version, test names and debug-layer status. Include the feature tier or wave width when relevant. Report capability skips separately from passes and failures.
 
 ## Share a reproducible finding
 
@@ -82,7 +81,7 @@ Use `<area>: <summary>` for new pull request titles. Keep the area lowercase and
 ```text
 cpu: reject branches into instruction interiors
 bcpack: add a stride-6 lane diagnostic
-docs: add a contributor guide for non-Windows hosts
+docs: update the Windows build instructions
 ```
 
 Do not rename existing pull requests or issues. Issue titles remain free-form; the issue forms and labels carry the classification. A title check is not enforced by a bot in this change.

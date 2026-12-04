@@ -23,7 +23,7 @@ runs the old map-first order in the test-controls build (`X2W_XMEM_TEST_MAP_FIRS
 
 With shared views, the pages of one call that are adjacent slots of one section share a view. A call joins the run
 that ends at its address only with `X2W_XMEM_JOIN_CALLS=1`, which counts only with shared views on. It is off by
-default; `tools/startup/run.sh` sets it, and `tools/startup/run.ps1 -LazyMemory` does not. `xmem_cross_call_merge`
+default. `xmem_cross_call_merge`
 checks the joined layout (32 single-page calls on consecutive slots give one view of 32 pages) and the cases around
 it. `xmem_cross_call_merge_no_join` checks that the deployed shim with shared views and no join switch keeps a view
 per call (32 views). `xmem_cross_call_merge_control` turns the merge off in the test-controls build

@@ -285,8 +285,7 @@ timer is created. `startup_overlay_window` checks the helper (`TitleWindowHider`
 `10`; the timer is armed only with the switch and its `WM_TIMER` arrives; nothing is hidden before the
 first shown present; the guest is hidden twice and shown again after a present that was not shown; the
 presenter, its owned window and a dialog stay visible. Where the host lets the test set the foreground,
-it also checks that the foreground moves to the output window. A run under Wine did; the fixture prints
-which case applied.
+it also checks that the foreground moves to the output window. The fixture prints which case applied.
 
 ### Presented planes
 
@@ -506,10 +505,9 @@ bit layout are not converted.
 ## Descriptor heap starts that are not addresses
 
 A console executable treats the CPU start of a descriptor heap as an address. A desktop handle is
-opaque, and a translation layer may keep tag bits in its low bits: through vkd3d-proton a sampler
-heap starts at `...007`. With such a start for a heap created without memory of its own, the
-source handle the executable later passed to `CopyDescriptorsSimple` for its shader-visible
-sampler heap had `0xfd` in its top byte, and the copy faulted inside the layer 1.4 s into a run.
+opaque and can carry tag bits in its low bits. For a heap created without memory of its own, the
+source handle the executable later passes to `CopyDescriptorsSimple` can therefore carry a value
+whose top byte is not part of the address.
 
 A heap whose desktop start is not pointer-aligned therefore gets plain memory of ours as the
 start the executable sees, the way view heaps already do
@@ -1027,7 +1025,7 @@ The launcher:
   afterwards. A letter that is taken is refused, unless `subst` already maps it onto this package. It
   does not use `run.ps1 -MapDrive`: that rewrites only opens that pass through the debugger's file
   hooks, and a real-title run with it stayed on its first screens where the same settings on a `subst`
-  drive went on loading. Under Wine, link `dosdevices/g:` in the prefix yourself;
+  drive went on loading;
 - turns off the debugger's thread holding (`run.ps1 -SuspendOthers 0`, #3332). With holding on, real
   runs on main stopped before the first input poll; a bisect points at #1408. The base layer also
   sets `X2W_PROBE_PRECHECK=0` (#3313), because title runs always start under the debugger. On the
@@ -1086,7 +1084,7 @@ report no unprotected window, three times. Its control without holding the other
 
 `-Render` uses the in-process C++ shader translator and its persistent native caches by default. The launcher reads
 the DXC directory recorded by CMake. Use `-NativeShaders <dir>` to select a directory containing `dxcompiler.dll`
-and `dxil.dll`. Under Wine, use `X2W_NATIVE_SHADERS` when the build's recorded DXC path is unavailable in the prefix.
+and `dxil.dll`.
 The default mode sets `X2W_NATIVE_SHADERS_ONLY=1` and leaves unsupported requests in the cache for inspection.
 
 For legacy translation experiments, `-Render -Translate` starts `tools/startup/gfx2hlsl.py --watch <shader cache>` beside
@@ -3961,13 +3959,8 @@ holds 64 KiB of samples (128 x 128 texels at 4 bytes, 256 x 128 at 2, 256 x 256 
 console size ...`. The desktop texture behind the description is unchanged; only the amount of
 memory the executable sets aside for it changes.
 
-Measured on one console executable under the startup debugger, with an NVIDIA adapter through
-vkd3d-proton: the executable commits one fixed block at start-up and takes its texture memory
-from it. With desktop sizes the block was exhausted after 352 texture allocations, the next
-allocation returned null, and the run stopped on a null object about 18 s in. Over the 1,561
-distinct descriptions queried up to that point the desktop answers were 154 MiB larger in total
-than the sizes above. With this change the same run passes that point. Whether native Windows
-drivers return the same larger sizes is not measured here; an adapter that already answers 5
+The executable reserves texture memory from one fixed block at start-up. Using desktop sizes can
+exhaust that block before the equivalent console sizes do. An adapter that already answers 5
 bytes a texel for the R32G8X24 family is left alone, because the console size is then not smaller.
 
 The tile rule reproduces the nine reference sizes that `tests/startup_plane_size_check.cpp`
@@ -4085,9 +4078,7 @@ places in 4 KiB blocks starts exactly the size above after the previous one.
 
 `XMemAllocatePhysicalPages` pages are 64 KiB slots of 256 MiB pagefile-backed sections. With
 `X2W_XMEM_SHARED_VIEWS=1`, adjacent pages of one mapping call that are adjacent slots share one
-view (`src/xmem_mapped_pages.cpp`). Before, every page had a section and a view of its own, which is
-slow for a start-up batch of about 100,000 pages (measured under Wine: 42.9 s for 100,000 pages,
-82 ms with shared sections and views).
+view (`src/xmem_mapped_pages.cpp`). Before, every page had a section and a view of its own.
 
 Start-up maps nearly every page with a call of its own. With `X2W_XMEM_JOIN_CALLS=1` as well
 (off by default), a mapping call whose pages all continue the view that ends at its
@@ -4126,15 +4117,13 @@ around it. `XMemVirtualQuery`, the main module's `VirtualQueryEx` imports and th
 the sampler snapshot) use it. Without shared views every page has a view of its own and readers
 run once, as before.
 
-Inside an unmap a kernel copy into or out of a page of that view fails at once. Measured under
-Wine: `ReadFile` fails with `ERROR_NOACCESS` and leaves the file position as it was, `WriteFile`
-with `ERROR_INVALID_USER_BUFFER`. The main module's `ReadFile` and `WriteFile` imports therefore
+Inside an unmap a kernel copy into or out of a page of that view fails at once. The main module's
+`ReadFile` and `WriteFile` imports therefore
 run again, up to 4 times in all, when a synchronous call on a disk file fails with one of those
 errors while an unmap or join was in progress or began or ended around it, and its buffer lies in
 a view of a run; they wait for that one to end first. A call on a pipe, socket or console is not
-run again. Under Wine an anonymous pipe read inside an unmap fails with `ERROR_NOACCESS` and leaves
-its data queued (measured). Whether Windows consumes or sends any data in a call that fails this way
-is unmeasured, and if it does, running the call again would lose or repeat that data.
+run again. Whether Windows consumes or sends any data in a call that fails this way is unmeasured,
+and if it does, running the call again would lose or repeat that data.
 Overlapped I/O (the copy happens at completion), a call cut short after part of the copy, and I/O
 from other modules are not covered.
 
@@ -4375,8 +4364,7 @@ titles that Reset a list before submitting it again. `startup_address_console_ga
 closed and never Reset while a second list needs ring space, without and with
 the switch. See [the experiment note](experiments/startup-upload-ring-release-at-submit.md).
 `upload_reservation` exercises the shared cursor and returned-pointer contract
-without D3D12; on non-Windows hosts run
-`c++ -std=c++17 -Isrc tests/upload_reservation_check.cpp -o out/upload_reservation_check && out/upload_reservation_check`.
+without D3D12 through the registered Windows CTest target.
 `X2W_D3D12_LINEAR_BUFFERS` changes placement for one buffer kind: a
 buffer description with row-major or unknown layout and initial state `COMMON`
 (`src/startup_stubs/linear_buffer_backing.h`, #1914).

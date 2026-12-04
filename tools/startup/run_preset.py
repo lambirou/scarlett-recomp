@@ -1,22 +1,21 @@
 #!/usr/bin/env python3
-"""Run a console package with the shared real-run settings: pick the console, the host OS and the GPU vendor.
+"""Run a console package with the shared real-run settings on Windows.
 
-    python -B tools/startup/run_preset.py --package <package root> --console x|s --gpu nvidia|amd [--os win11|win10|linux]
+    python -B tools/startup/run_preset.py --package <package root> --console x|s --gpu nvidia|amd [--os win11|win10]
 
 The shared settings come from tools/startup/run_presets.json: its `base` layer, then
 the chosen `os`, `console` and `gpu` layers, each overriding the one before. The launcher
   - finds the executable named in the package's MicrosoftGame.config,
   - stages it with the other PE files of its folder in <run>/stage (hard links where the volume allows, copies
-    otherwise), because run.ps1 and run.sh copy the stand-in DLLs next to the executable and the package
+    otherwise), because run.ps1 copies the stand-in DLLs next to the executable and the package
     folder must never be written. A file named like a stand-in is always copied: the scripts' copy
     rewrites an existing file in place, which would write through a hard link into the package,
   - gives every run an empty storage folder (<run>/storage),
-  - on Windows, maps the package on its console drive letter with `subst` for the run (and removes the mapping),
-  - starts tools/startup/run.ps1 (Windows) or tools/startup/run.sh (Linux, under Wine) with the merged switches
-    and environment, and
+  - maps the package on its console drive letter with `subst` for the run (and removes the mapping),
+  - starts tools/startup/run.ps1 with the merged switches and environment, and
   - prints the allowlisted triage of the run's logs (tools/startup/triage_run.py).
 Runs go to out/startup/runs/<time>-<console>-<os>-<gpu>/ (log/, stage/, storage/, settings.json).
-The child starts from the caller's environment. X2W_* and WINE* values set there that reach the run are
+The child starts from the caller's environment. X2W_* values set there that reach the run are
 recorded in settings.json (`inherited_env`); an env value of null removes the variable, also when the caller set it.
 
 --print shows the merged settings and the command without staging or starting anything.
@@ -27,7 +26,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import platform
 import shutil
 import subprocess
 import sys
@@ -39,33 +37,33 @@ REPO = Path(__file__).resolve().parent.parent.parent
 PRESETS = Path(__file__).resolve().with_name("run_presets.json")
 LAYERS = ("os", "console", "gpu")
 PE_SUFFIXES = {".exe", ".dll"}
-# The DLLs run.ps1 and run.sh copy next to the executable (their `foreach ($dll in ...)` / `for dll in` lists).
+# The DLLs run.ps1 copies next to the executable (its `foreach ($dll in ...)` list).
 STAND_INS = ("xmem", "d3d12_xs", "AcpHal", "XCRDAPI", "chad", "xapu", "xg_xs", "GameInput", "amd_fidelityfx_upscaler_xbox")
 
-# Launcher option -> (run.ps1 parameter, run.sh flag, kind). kind: "switch" (true/false), "value".
+# Launcher option -> (run.ps1 parameter, kind). kind: "switch" (true/false), "value".
 OPTIONS = {
-    "seconds": ("-Seconds", "--seconds", "value"),
-    "memory_gib": ("-MemoryGiB", "--memory-gib", "value"),
-    "continue_asserts": ("-ContinueAsserts", "--continue-asserts", "value"),
-    "assert_sites": ("-AssertSites", "--assert-sites", "value"),
-    "input_script": ("-InputScript", "--input-script", "value"),
-    "capture_every": ("-CaptureEvery", "--capture-every", "value"),
-    "shader_cache": ("-ShaderCache", "--shader-cache", "value"),
-    "interface_corpus": ("-InterfaceCorpus", "--interface-corpus", "value"),
-    "build_dir": ("-BuildDir", "--build-dir", "value"),
-    "suspend_others": ("-SuspendOthers", "--suspend-others", "value"),
-    "render": ("-Render", "--render", "switch"),
-    "fake_user": ("-FakeUser", "--fake-user", "switch"),
-    "gpu_mirror": ("-GpuMirror", "--gpu-mirror", "switch"),
-    "host_cpu": ("-HostCpu", "--host-cpu", "switch"),
-    "translate": ("-Translate", "--translate", "switch"),
-    "startup_below_40": ("-StartupBelow40", "--startup-below-40", "switch"),
-    "hide_title_window": (None, "--hide-title-window", "switch"),
+    "seconds": ("-Seconds", "value"),
+    "memory_gib": ("-MemoryGiB", "value"),
+    "continue_asserts": ("-ContinueAsserts", "value"),
+    "assert_sites": ("-AssertSites", "value"),
+    "input_script": ("-InputScript", "value"),
+    "capture_every": ("-CaptureEvery", "value"),
+    "shader_cache": ("-ShaderCache", "value"),
+    "interface_corpus": ("-InterfaceCorpus", "value"),
+    "build_dir": ("-BuildDir", "value"),
+    "suspend_others": ("-SuspendOthers", "value"),
+    "render": ("-Render", "switch"),
+    "fake_user": ("-FakeUser", "switch"),
+    "gpu_mirror": ("-GpuMirror", "switch"),
+    "host_cpu": ("-HostCpu", "switch"),
+    "translate": ("-Translate", "switch"),
+    "startup_below_40": ("-StartupBelow40", "switch"),
+    "hide_title_window": (None, "switch"),
 }
 # Launcher-only keys: handled here, never passed through as a script switch.
 OWN_KEYS = {"package_drive"}
 # Caller variables that are recorded in settings.json when they reach the run.
-RECORDED_PREFIXES = ("X2W_", "WINE")
+RECORDED_PREFIXES = ("X2W_",)
 
 
 class PresetError(ValueError):
@@ -94,7 +92,7 @@ def check_layer(where: str, body: dict) -> None:
         if key not in OPTIONS and key not in OWN_KEYS:
             raise PresetError(f"{where}: unknown run option '{key}'")
     for key, value in body.get("env", {}).items():
-        if not key.startswith("X2W_") and key not in ("WINEDLLOVERRIDES", "WINEFSYNC", "WINEDEBUG"):
+        if not key.startswith("X2W_"):
             raise PresetError(f"{where}: env '{key}' is not an X2W_* switch")
         if value is not None and not isinstance(value, str):
             raise PresetError(f"{where}: env '{key}' must be a string (or null to unset)")
@@ -131,8 +129,6 @@ def child_env(settings: dict, environ) -> tuple[dict, dict]:
 
 
 def host_os() -> str:
-    if sys.platform.startswith("linux"):
-        return "linux"
     if sys.platform == "win32":
         build = sys.getwindowsversion().build
         return "win11" if build >= 22000 else "win10"
@@ -210,21 +206,15 @@ def mount(letter: str, package: Path, run=subprocess.run, exists=os.path.exists)
     return True
 
 
-def build_command(host: str, settings: dict, exe: Path, package: Path, log: Path, storage: Path) -> list[str]:
+def build_command(settings: dict, exe: Path, package: Path, log: Path, storage: Path) -> list[str]:
     run = settings["run"]
-    if host == "linux":
-        cmd = ["bash", str(REPO / "tools" / "startup" / "run.sh"), "--exe", str(exe), "--data", str(package),
-               "--log", str(log), "--storage", str(storage)]
-        col = 1
-    else:
-        shell = shutil.which("pwsh") or shutil.which("powershell") or "powershell"
-        cmd = [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(REPO / "tools" / "startup" / "run.ps1"),
-               "-Exe", str(exe), "-DataDir", str(package), "-LogDir", str(log), "-StoragePath", str(storage)]
-        col = 0
+    shell = shutil.which("pwsh") or shutil.which("powershell") or "powershell"
+    cmd = [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(REPO / "tools" / "startup" / "run.ps1"),
+           "-Exe", str(exe), "-DataDir", str(package), "-LogDir", str(log), "-StoragePath", str(storage)]
     for key, value in run.items():
         if key in OWN_KEYS:
             continue
-        flag, kind = OPTIONS[key][col], OPTIONS[key][2]
+        flag, kind = OPTIONS[key]
         if flag is None:
             continue  # not a switch of this script
         if kind == "switch":
@@ -241,7 +231,7 @@ def main(argv=None) -> int:
     ap.add_argument("--package", required=True, help="the package root (the folder with MicrosoftGame.config)")
     ap.add_argument("--console", required=True, help="x (Series X) or s (Series S)")
     ap.add_argument("--gpu", required=True, help="nvidia or amd")
-    ap.add_argument("--os", default="", help="win11, win10 or linux (default: this host)")
+    ap.add_argument("--os", default="", help="win11 or win10 (default: this Windows host)")
     ap.add_argument("--print", action="store_true", help="show the settings and the command, start nothing")
     # For tests and comparison runs only; everyday settings belong in run_presets.json.
     ap.add_argument("--presets", default=str(PRESETS), help=argparse.SUPPRESS)
@@ -255,14 +245,14 @@ def main(argv=None) -> int:
         presets = load_presets(Path(a.presets))
         host = a.os or host_os()
         if not host:
-            raise PresetError(f"no preset for this host ({platform.system()}); pass --os")
+            raise PresetError("scarlett-recomp run presets require Windows 10 or Windows 11")
         choice = {"os": host, "console": a.console.lower(), "gpu": a.gpu.lower()}
         settings = merge(presets, choice)
         for item in a.set:
             key, _, value = item.partition("=")
             if key not in OPTIONS:
                 raise PresetError(f"--set: unknown run option '{key}'")
-            settings["run"][key] = (value.lower() in ("1", "true", "yes")) if OPTIONS[key][2] == "switch" else value
+            settings["run"][key] = (value.lower() in ("1", "true", "yes")) if OPTIONS[key][1] == "switch" else value
         package = Path(a.package).resolve()
         exe = package_executable(package)
     except (PresetError, OSError, ET.ParseError) as e:
@@ -273,7 +263,7 @@ def main(argv=None) -> int:
     run_dir = Path(a.run_dir) if a.run_dir else Path(a.runs) / name
     log, storage, stage_dir = run_dir / "log", run_dir / "storage", run_dir / "stage"
     staged_exe = stage_dir / exe.relative_to(package)
-    cmd = build_command("linux" if host == "linux" else "windows", settings, staged_exe, package, log, storage)
+    cmd = build_command(settings, staged_exe, package, log, storage)
 
     env, inherited = child_env(settings, os.environ)
     print(f"run_preset: {' + '.join(settings['layers'])}")
@@ -284,7 +274,7 @@ def main(argv=None) -> int:
     for k in settings["unset"]:
         print(f"  unset {k}")
     if a.print:
-        if host != "linux" and settings["run"].get("package_drive"):
+        if settings["run"].get("package_drive"):
             print(f"  mount: subst {settings['run']['package_drive'].rstrip(':').upper()}: {package}")
         print("  command: " + subprocess.list2cmdline(cmd))
         return 0
@@ -292,15 +282,12 @@ def main(argv=None) -> int:
     storage.mkdir(parents=True, exist_ok=True)
     if a.seed_storage:
         shutil.copytree(a.seed_storage, storage, dirs_exist_ok=True)  # the seed folder is only read
-    if host == "linux" and settings["run"].get("package_drive"):
-        print(f"run_preset: run.sh has no drive mapping; dosdevices/{settings['run']['package_drive'].lower()}: "
-              "in the prefix must point at the package root")
     staged_exe, linked, copied = stage(package, exe, stage_dir)
     (run_dir / "settings.json").write_text(
         json.dumps({"choice": choice, **settings, "inherited_env": inherited, "command": cmd}, indent=2),
         encoding="utf-8")
     print(f"run_preset: staged {linked} linked + {copied} copied PE file(s); run folder {run_dir}")
-    letter = settings["run"].get("package_drive") if host != "linux" else None
+    letter = settings["run"].get("package_drive")
     mounted = False
     try:
         if letter:

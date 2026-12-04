@@ -47,8 +47,6 @@ The smoke tests exercise a D3D12 root signature, heap allocation and software re
 
 To build and test at /O2 as Windows CI also does, use the `release` preset in place of `dev`. Its build directory is `out/build/release`.
 
-Contributing from macOS or Linux? See the [non-Windows host guide](docs/non-windows-hosts.md) for the platform-independent Python and LLVM 15 checks.
-
 **Inspect a source-built PE package offline:** `python -B tools/pe_package_preflight.py
 out/source-built-package app.exe --output out/pe-package-report.json` reports direct/delay
 imports, package export/forwarder closure and external providers that could not be
@@ -294,8 +292,6 @@ Results are grouped by adapter. Open a report for the driver, build and any capa
 | Intel Arc A380 | 16 | Skipped, lane range 8–32 | 408 queries passed | 32.0.101.9150 report, debug layer unavailable |
 | NVIDIA GeForce RTX 3090 Ti | 32 | Skipped, lane range 32–32 | 408 queries passed | 32.0.16.2140 report, debug layer enabled |
 | Microsoft WARP (software) | 4 | Skipped | 408 queries passed | [Maintainer baseline](docs/experiments.md#independent-bvh-checks-on-pc) · 10.0.26100.9711 report · Independent 10.0.26100.9711 run · 10.0.26100.9711 source build at bc24dfd · 10.0.26100.9818 report · Independent 10.0.26100.9818 run |
-
-Under Linux translation layers (Wine or Proton with vkd3d-proton), Mesa RADV on an AMD Ryzen 5 integrated GPU, an RX 9070 XT reported by @barbiscool and an RX 570 passed all forced-wave64 groups with zero mismatches; RADV defaults to 32-lane waves on the 9070 XT where Windows drivers default to 64. On the RX 570, vkd3d-proton exposes Shader Model 6.6, so forced wave64 ran where the Windows row skips at Shader Model 6.5; the BVH differential skipped at DXR tier 0. NVIDIA translation-layer runs on an RTX 4070, RTX 5060 Ti and RTX 3060 reported a 32-lane maximum, skipped forced wave64 and passed 408 BVH comparisons. A GTX 750 Ti also reported a 32-lane maximum and skipped forced wave64; its BVH differential skipped at DXR tier 0. The RX 570 and GTX 750 Ti reports show DXVK's placeholder driver 35.0.65535.65535 in the adapter line and name the physical card in the comment.
 
 An earlier batch at commit `def386a` covered seven GPU models in eight community reports. Each Radeon completed all 38 forced-wave64 groups with zero mismatches. The RX 9070 XT, RTX 3070 and RTX 5070 driver retest reported zero D3D12 debug warnings and errors in their passing checks.
 
