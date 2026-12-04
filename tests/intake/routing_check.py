@@ -145,7 +145,7 @@ def check_route_rows(image_bytes):
         assert row["candidate_provider"] == (row["dll"] if row["route"] == "hle" else None)
         assert "desktop_resolution" not in row and "package_resolution" not in row
     assert by_module["mystery.dll"]["reason"] == "no matching policy entry"
-    assert classify("XMem.DLL") == ("hle", "scarlett2windows builds src/xmem_shim.cpp as xmem.dll")
+    assert classify("XMem.DLL") == ("hle", "scarlett-recomp builds src/xmem_shim.cpp as xmem.dll")
 
 
 def package_fixture(tmp, image_bytes):

@@ -11,10 +11,10 @@ with tempfile.TemporaryDirectory() as temp:
     work = Path(temp)
     output = work / 'readback.bin'
     for wanted, diagnostic in (
-        ('no adapter has this name', 'No D3D12 hardware adapter matches XBOX2WINDOWS_ADAPTER='),
-        ('x' * 128, 'XBOX2WINDOWS_ADAPTER is longer than 127 characters'),
+        ('no adapter has this name', 'No D3D12 hardware adapter matches SCARLETT_RECOMP_ADAPTER='),
+        ('x' * 128, 'SCARLETT_RECOMP_ADAPTER is longer than 127 characters'),
     ):
-        env = dict(os.environ, XBOX2WINDOWS_ADAPTER=wanted)
+        env = dict(os.environ, SCARLETT_RECOMP_ADAPTER=wanted)
         # The runner must reject the filter before touching any shader inputs.
         run = subprocess.run([sys.argv[1], work / 'sdk', work / 'request', work / 'cache',
                               '0', output, '--direct'], env=env, capture_output=True, text=True, timeout=10)

@@ -27,7 +27,7 @@ VALID_LAYOUT = """<?xml version="1.0" encoding="utf-8"?>
 <Package>
   <Chunk Id="1000" Marker="Launch">
     <FileGroup SourcePath=".\\" DestinationPath="\\" Include="sample.bin" />
-    <FileGroup SourcePath=".\\" DestinationPath="\\" Include="shaders.rpf" />
+    <FileGroup SourcePath=".\\" DestinationPath="\\" Include="sample.rpf" />
   </Chunk>
 </Package>
 """
@@ -123,7 +123,7 @@ class ResourceInventoryCliTests(unittest.TestCase):
         (build_dir / "extra.txt").write_bytes(b"note")
         container = _dxbc_dxil_container()
         if with_rpf:
-            (build_dir / "shaders.rpf").write_bytes(_sample_rpf_bytes(container))
+            (build_dir / "sample.rpf").write_bytes(_sample_rpf_bytes(container))
         return build_dir, container
 
     def test_positive_cli_and_subprocess_write_report(self):
@@ -155,7 +155,7 @@ class ResourceInventoryCliTests(unittest.TestCase):
             self.assertEqual(rc, 0, stderr)
             self.assertEqual(stderr, "")
             self.assertIn("1 chunks | 4 files |", stdout)
-            self.assertIn("shaders.rpf", stdout)
+            self.assertIn("sample.rpf", stdout)
 
             out_dir = workspace / "out" / "resources"
             report_path = out_dir / f"{build_dir.name}.json"
@@ -166,10 +166,10 @@ class ResourceInventoryCliTests(unittest.TestCase):
             self.assertEqual(report["outside_layout"], ["extra.txt", "layout_test.xml"])
             self.assertEqual(report["positive_control"]["sha256"], hashlib.sha256(container).hexdigest())
             self.assertEqual(report["positive_control"]["markers"]["framed_dxil_programs"], 1)
-            self.assertEqual(report["archive_probes"]["shaders.rpf"]["raw_markers"]["framed_dxil_programs"], 0)
-            self.assertEqual(len(report["archive_probes"]["shaders.rpf"]["sample_streams"]), 1)
+            self.assertEqual(report["archive_probes"]["sample.rpf"]["raw_markers"]["framed_dxil_programs"], 0)
+            self.assertEqual(len(report["archive_probes"]["sample.rpf"]["sample_streams"]), 1)
             self.assertEqual(
-                report["archive_probes"]["shaders.rpf"]["sample_streams"][0]["decoded_markers"]["framed_dxil_programs"],
+                report["archive_probes"]["sample.rpf"]["sample_streams"][0]["decoded_markers"]["framed_dxil_programs"],
                 1,
             )
             self.assertEqual(report["scene_records"]["records"], 1)
@@ -329,7 +329,7 @@ class ResourceInventoryCliTests(unittest.TestCase):
                     self.assertNotIn("Traceback", stderr_text)
 
             # 0-byte RPF9 archive triggers ValueError in probe_archive -> exit 1.
-            (build_dir / "shaders.rpf").write_bytes(b"")
+            (build_dir / "sample.rpf").write_bytes(b"")
             rc, _, stderr_text = _run_in_process([str(build_dir)], tool_path=tool_copy)
             self.assertEqual(rc, 1)
             self.assertTrue(stderr_text.startswith("resource_inventory: "), stderr_text)
@@ -337,7 +337,7 @@ class ResourceInventoryCliTests(unittest.TestCase):
             self.assertNotIn("Traceback", stderr_text)
 
             # OSError from probe_archive -> exit 1.
-            (build_dir / "shaders.rpf").write_bytes(b"9FPR" + bytes(16))
+            (build_dir / "sample.rpf").write_bytes(b"9FPR" + bytes(16))
             with mock.patch.object(resource_inventory, "probe_archive", side_effect=OSError("archive io error")):
                 rc, _, stderr_text = _run_in_process([str(build_dir)], tool_path=tool_copy)
             self.assertEqual(rc, 1)
@@ -351,14 +351,14 @@ class ResourceInventoryCliTests(unittest.TestCase):
             tool_copy = _copy_isolated_tools(workspace)
             build_dir, _ = self._create_valid_build(workspace, with_rpf=False)
 
-            # Missing shaders.rpf with --scene-records -> exit 1.
+            # Missing sample.rpf with --scene-records -> exit 1.
             rc, _, stderr_text = _run_in_process([str(build_dir), "--scene-records"], tool_path=tool_copy)
             self.assertEqual(rc, 1)
             self.assertTrue(stderr_text.startswith("resource_inventory: "), stderr_text)
             self.assertNotIn("Traceback", stderr_text)
 
-            # shaders.rpf is a directory -> exit 1.
-            rpf_dir = build_dir / "shaders.rpf"
+            # sample.rpf is a directory -> exit 1.
+            rpf_dir = build_dir / "sample.rpf"
             rpf_dir.mkdir()
             rc, _, stderr_text = _run_in_process([str(build_dir), "--scene-records"], tool_path=tool_copy)
             self.assertEqual(rc, 1)
@@ -366,7 +366,7 @@ class ResourceInventoryCliTests(unittest.TestCase):
             self.assertNotIn("Traceback", stderr_text)
             rpf_dir.rmdir()
 
-            # Restore valid shaders.rpf for validator guard tests.
+            # Restore valid sample.rpf for validator guard tests.
             build_dir, _ = self._create_valid_build(workspace, with_rpf=True)
             val_dir = workspace / "val_dir"
             val_dir.mkdir()
@@ -414,7 +414,7 @@ class ResourceInventoryCliTests(unittest.TestCase):
             workspace = Path(tmp)
             tool_copy = _copy_isolated_tools(workspace)
             build_dir, _ = self._create_valid_build(workspace, with_rpf=False)
-            (build_dir / "shaders.rpf").write_bytes(b"")
+            (build_dir / "sample.rpf").write_bytes(b"")
 
             proc = subprocess.run(
                 [sys.executable, "-B", str(tool_copy), str(build_dir)],

@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 import hardware_reports  # noqa: E402
 
 RUNNER = ROOT / "tools" / "gpu-check" / "Run-GpuCheck.ps1"
-THREAD = "https://github.com/lambirou/scarlett2windows/issues/1"
+THREAD = "https://github.com/lambirou/scarlett-recomp/issues/1"
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
 DASH = "\u2013"
 SKIP_32 = f"Skipped, lane range 32{DASH}32"
@@ -69,7 +69,7 @@ def report(adapter="Example GPU 100", device="1111", driver="1.0", backend="hard
             f"cases: 2 pass, {verdict}, 0 skip of 2",
             "dxc gfx2hlsl_compute/A PASS",
             "dxc gfx2hlsl_compute/control-dropped-store " + ("FAIL: control not rejected: exit 0" if shaders == "FAIL" else "PASS: control rejected")]))
-    lines = ["## scarlett2windows GPU report", "", f"Source commit: {COMMIT}", "Windows build: 26100.1000",
+    lines = ["## scarlett-recomp GPU report", "", f"Source commit: {COMMIT}", "Windows build: 26100.1000",
              f"Backend: {backend}", "", "### Summary", "",
              f"- Adapter: {adapter} (vendor=10de device={device})", f"- Driver: {driver}",
              f"- Debug layer: {debug}", f"- Native lane range: {lane_range}", "",

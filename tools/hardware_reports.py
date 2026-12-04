@@ -2,7 +2,7 @@
 
 Export the comments of the hardware thread with the GitHub CLI, then run the tool:
 
-    gh api --paginate repos/lambirou/scarlett2windows/issues/<issue-number>/comments > out/issue-1-comments.json
+    gh api --paginate repos/lambirou/scarlett-recomp/issues/<issue-number>/comments > out/issue-1-comments.json
     python -B tools/hardware_reports.py out/issue-1-comments.json
 
 The tool reads the layout written by tools/gpu-check/Run-GpuCheck.ps1. For each report
@@ -26,8 +26,8 @@ import re
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-THREAD_URL = "https://github.com/lambirou/scarlett2windows/issues"
-HEADER = "## scarlett2windows GPU report"
+THREAD_URL = "https://github.com/lambirou/scarlett-recomp/issues"
+HEADER = "## scarlett-recomp GPU report"
 TABLE_HEADER = "| Adapter or backend | Default native lanes | Forced wave64 | BVH differential | Evidence |"
 EN_DASH = "\u2013"
 DUPLICATE_SECTION = "duplicate test section: "
@@ -46,7 +46,7 @@ FIELD_PATTERNS = {
 
 # Hand-edited copies of the report keep most of its layout, so these patterns also
 # accept bold labels, code spans, short commits and other dashes. Such reports get a note.
-HEADER_LINE = re.compile(r"(?m)^#{0,6}[ \t]*scarlett2windows GPU (?:report|check)\b.*$", re.I)
+HEADER_LINE = re.compile(r"(?m)^#{0,6}[ \t]*scarlett-recomp GPU (?:report|check)\b.*$", re.I)
 COMMIT_LINE = re.compile(r"(?m)^\W*Source commit:?\W*?([0-9a-f]{7,40})\b")
 BUILD_LINE = re.compile(r"(?m)Windows build:?\W*?(\d+(?:\.\d+)?)\b")
 BACKEND_LINE = re.compile(r"(?m)^\W*Backend:?\W*?(hardware|warp)\b")
@@ -54,7 +54,7 @@ FILTER_LINE = re.compile(r"(?m)^Adapter filter:[ \t]*(.+?)[ \t]*$")
 SECTION = re.compile(r"(?m)^(#{3,6}[ \t]*)?`?([a-z0-9_]+?)_(hardware|warp)`?"
                      r"[ \t]+([-\u2013\u2014])[ \t]+\**(PASS|FAIL|SKIP)\b.*$")
 FENCE = re.compile(r"```[a-z]*[ \t]*\n(.*?)```", re.S)
-COMMENT_LINK = re.compile(r"github\.com/lambirou/scarlett2windows/issues/\d+#issuecomment-(\d+)")
+COMMENT_LINK = re.compile(r"github\.com/lambirou/scarlett-recomp/issues/\d+#issuecomment-(\d+)")
 ATTACHED_REPORT = re.compile(r"\]\(https://github\.com/user-attachments/[^)\s]*gpu-report[^)\s]*\)", re.I)
 RESULT_HINT = re.compile(r"(?m)^(?:native_wave_width|native_lane_range|dxr_tier)="
                          r"|\bbvh_waves_(?:hardware|warp)\b")

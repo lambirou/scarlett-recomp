@@ -14,7 +14,7 @@ or descriptors as spill payloads.
 
 Build `compile_dxil`, `offscreen_check` and `native_pixel_ir_dump` in the
 configured `dev` and `release` trees. Select the physical adapter with
-`XBOX2WINDOWS_ADAPTER` when needed.
+`SCARLETT_RECOMP_ADAPTER` when needed.
 
 ```powershell
 ctest --preset pr --no-tests=error --output-on-failure -R '^native_pixel_exec_writelane_vcc_controls$'

@@ -1,4 +1,4 @@
-"""Check the scarlett2windows exponent helpers on Vulkan with exact binary32 readback."""
+"""Check the scarlett-recomp exponent helpers on Vulkan with exact binary32 readback."""
 
 import argparse
 import math

@@ -14,7 +14,7 @@ python -m venv out/pe-env
 . .\tools\dev.ps1
 cmake --preset dev
 cmake --build --preset dev -j 8
-$env:XBOX2WINDOWS_ADAPTER = 'NVIDIA GeForce GTX 1080 Ti'
+$env:SCARLETT_RECOMP_ADAPTER = 'NVIDIA GeForce GTX 1080 Ti'
 ctest --preset dev --no-tests=error -j 1 -R '_hardware' --output-junit (Join-Path $PWD 'out/hardware-junit.xml')
 ```
 

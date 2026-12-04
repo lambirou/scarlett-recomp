@@ -20,7 +20,7 @@ extern "C" IMAGE_DOS_HEADER __ImageBase;
 
 namespace {
 // Must match exe_process_image.rc.
-constexpr char resource_bytes[] = "xbox2windows process image resource 101";
+constexpr char resource_bytes[] = "scarlett-recomp process image resource 101";
 
 void write(const char* text)
 {

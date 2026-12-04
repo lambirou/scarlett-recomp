@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Compare a GDK export inventory with the scarlett2windows shim .def files.
+"""Compare a GDK export inventory with the scarlett-recomp shim .def files.
 
 The inventory comes from tools/gdk_exports.py. An export name is not a
 signature and not a test: this matrix prioritizes work, it does not claim full
 coverage.
 
 Commands:
-  --exports <json> --repo <scarlett2windows> [--json <out>] [--markdown <out>]
+  --exports <json> --repo <scarlett-recomp> [--json <out>] [--markdown <out>]
   --exports <json> --def xmem=src/xmem_shim.def ... [--json <out>]
 """
 
@@ -219,7 +219,7 @@ def rows_for(args):
 
 def render_markdown(rows):
     lines = [
-        "# GDK export coverage of the scarlett2windows shims",
+        "# GDK export coverage of the scarlett-recomp shims",
         "",
         "| Module | GDK functions | Shim functions | Covered | Missing | Status |",
         "|---|---:|---:|---:|---:|---|",

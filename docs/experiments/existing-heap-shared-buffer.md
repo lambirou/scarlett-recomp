@@ -22,7 +22,7 @@ verifies that the write changed only bytes in `[0x000, 0x080)`. Run the executab
 
 ## Reproduce
 
-Run from a Windows PowerShell prompt in the repository root. Set `XBOX2WINDOWS_ADAPTER`
+Run from a Windows PowerShell prompt in the repository root. Set `SCARLETT_RECOMP_ADAPTER`
 to a substring of the desired physical adapter's name when selecting a specific GPU.
 
 ```powershell

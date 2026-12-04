@@ -310,7 +310,7 @@ def log_ceil_dispatch(td, dxc, runner, adapter):
             return 77
         diagnostics = []
         for line in proc.stderr.splitlines():
-            if adapter == 'hardware' and line.startswith('XBOX2WINDOWS_ADAPTER: skipping '):
+            if adapter == 'hardware' and line.startswith('SCARLETT_RECOMP_ADAPTER: skipping '):
                 print(line, file=sys.stderr)
             else:
                 diagnostics.append(line)
@@ -436,7 +436,7 @@ def img_load_dispatch(td, dxc, runner, adapter):
             return 77
         diagnostics = []
         for line in proc.stderr.splitlines():
-            if adapter == 'hardware' and line.startswith('XBOX2WINDOWS_ADAPTER: skipping '):
+            if adapter == 'hardware' and line.startswith('SCARLETT_RECOMP_ADAPTER: skipping '):
                 print(line, file=sys.stderr)
             else:
                 diagnostics.append(line)
@@ -492,7 +492,7 @@ def dispatch(dxc, runner, adapter):
                 return 77
             diagnostics = []
             for line in proc.stderr.splitlines():
-                if adapter == 'hardware' and line.startswith('XBOX2WINDOWS_ADAPTER: skipping '):
+                if adapter == 'hardware' and line.startswith('SCARLETT_RECOMP_ADAPTER: skipping '):
                     print(line, file=sys.stderr)
                 else:
                     diagnostics.append(line)

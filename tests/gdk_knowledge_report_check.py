@@ -163,7 +163,7 @@ def check_report():
         report = json.loads(json_path.read_text(encoding="utf-8"))
         markdown = markdown_path.read_text(encoding="utf-8")
 
-        assert report["schema"] == "xbox2windows.gdk_knowledge/1"
+        assert report["schema"] == "scarlett-recomp.gdk_knowledge/1"
         assert report["generated_by"] == {
             "tool": "gdk_knowledge_report",
             "version": 1,

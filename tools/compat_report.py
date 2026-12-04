@@ -1,4 +1,4 @@
-"""Offline PE import-routing report for scarlett2windows.
+"""Offline PE import-routing report for scarlett-recomp.
 
 Read one AMD64 PE image, classify candidate module routes for every normal and
 delay import, and write deterministic JSON and Markdown. The image is never
@@ -21,7 +21,7 @@ from pe_inventory import import_tables
 from standin_exports import STATUSES, export_coverage, load_catalogs
 
 
-SCHEMA = "xbox2windows.report/1"
+SCHEMA = "scarlett-recomp.report/1"
 TOOL_VERSION = 2
 EXPORT_COVERAGE_VERSION = 1
 AMD64 = 0x8664
@@ -166,7 +166,7 @@ def markdown_report(report):
     routing = report["sections"]["import_routing"]
     inputs = report["inputs"]
     lines = [
-        "# scarlett2windows import routing report",
+        "# scarlett-recomp import routing report",
         "",
         f"- Schema: `{report['schema']}`",
         f"- Tool: `{report['generated_by']['tool']}` version {report['generated_by']['version']}",

@@ -19,7 +19,7 @@ comparison-view path.
 ```powershell
 cmake --build --preset dev --target compile_dxil native_sampled_pixel_gpu
 ctest --preset pr --no-tests=error -R '^native_pixel_waterfall_w6_controls$' -V
-$env:XBOX2WINDOWS_ADAPTER = 'RTX 5080'
+$env:SCARLETT_RECOMP_ADAPTER = 'RTX 5080'
 ctest --preset dev --no-tests=error -R '^native_pixel_waterfall_w6_(warp|hardware)$' -V
 ```
 

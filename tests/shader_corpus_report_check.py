@@ -104,7 +104,7 @@ class CorpusReportChecks(unittest.TestCase):
             document = build_document(archive, decoder=decoder)
             corpus = document["sections"]["shader_corpus"]
 
-            self.assertEqual(document["schema"], "xbox2windows.report/1")
+            self.assertEqual(document["schema"], "scarlett-recomp.report/1")
             self.assertEqual(document["generated_by"], {"tool": "shader_corpus_report", "version": 1})
             self.assertEqual(document["attachments"], [])
             self.assertEqual(document["inputs"]["archive"]["name"], "fixture.archive")

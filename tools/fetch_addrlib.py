@@ -4,7 +4,7 @@
 addrlib is MIT-licensed. Mesa carries it under src/amd/addrlib, with a 64-bit type definition for MSVC
 (_WIN32) that the GPUOpen PAL copy lacks. This script makes a shallow, sparse, blob-filtered fetch of that
 one directory at the Mesa 25.1.0 commit under out/deps/mesa (gitignored) and prints the path to pass as
-XBOX2WINDOWS_ADDRLIB_DIR. Nothing is vendored into this repository.
+SCARLETT_RECOMP_ADDRLIB_DIR. Nothing is vendored into this repository.
 
     python tools/fetch_addrlib.py            # fetch out/deps/mesa at the pinned commit
     python tools/fetch_addrlib.py --dest DIR # another location
@@ -67,7 +67,7 @@ def main(argv=None) -> int:
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         parser.exit(1, f"fetch_addrlib: {exc}\n")
     print(f"addrlib {COMMIT} at {addrlib}")
-    print(f"configure with -DXBOX2WINDOWS_ADDRLIB_DIR={addrlib.as_posix()}")
+    print(f"configure with -DSCARLETT_RECOMP_ADDRLIB_DIR={addrlib.as_posix()}")
     return 0
 
 

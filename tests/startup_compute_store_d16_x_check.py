@@ -703,7 +703,7 @@ def check_dispatch(dxc, runner, adapter, control=None):
             if run.returncode == 77:
                 return 77
             diagnostics = [line for line in run.stderr.splitlines()
-                           if not (adapter == 'hardware' and line.startswith('XBOX2WINDOWS_ADAPTER: skipping '))]
+                           if not (adapter == 'hardware' and line.startswith('SCARLETT_RECOMP_ADAPTER: skipping '))]
             if mutation:
                 if run.returncode != 1 or not any('expected=' in line for line in diagnostics):
                     raise AssertionError('control %s: not rejected (exit %d) %s' % (mutation, run.returncode, run.stderr))
@@ -726,7 +726,7 @@ def check_dispatch(dxc, runner, adapter, control=None):
             if run.returncode == 77:
                 return 77
             diagnostics = [line for line in run.stderr.splitlines()
-                           if not (adapter == 'hardware' and line.startswith('XBOX2WINDOWS_ADAPTER: skipping '))]
+                           if not (adapter == 'hardware' and line.startswith('SCARLETT_RECOMP_ADAPTER: skipping '))]
             debug_note = _check_debug_layer(run.stdout, 'C')
             assert 'mismatches=1' in run.stdout, (run.stdout, diagnostics)
             m = re.fullmatch(r'word=0 expected=deadbeef actual=([0-9a-f]{8})', diagnostics[0] if diagnostics else '')

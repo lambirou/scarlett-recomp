@@ -26,7 +26,7 @@ In-process binding for this type can follow the changes in #3049 and #3154.
 From an x64 Visual Studio Developer PowerShell with Python and DXC configured:
 
 ```powershell
-$env:XBOX2WINDOWS_ADAPTER = 'RTX 4070'
+$env:SCARLETT_RECOMP_ADAPTER = 'RTX 4070'
 cmake --preset dev
 cmake --build --preset dev --target compile_dxil offscreen_check startup_stream_consumer d3d12_xs_shim
 ctest --preset dev --no-tests=error -j 1 -R '^native_image_atomic_' -V

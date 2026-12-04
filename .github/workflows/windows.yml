@@ -160,8 +160,8 @@ jobs:
         with:
           name: gpu-check-windows-x64
           path: |
-            out/gpu-check/scarlett2windows-GpuCheck-win-x64.zip
-            out/gpu-check/scarlett2windows-GpuCheck-win-x64.zip.sha256
+            out/gpu-check/scarlett-recomp-GpuCheck-win-x64.zip
+            out/gpu-check/scarlett-recomp-GpuCheck-win-x64.zip.sha256
           if-no-files-found: error
   build-and-test-release:
     name: Build and test on Windows at /O2

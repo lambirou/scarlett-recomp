@@ -3,7 +3,7 @@
 Scan RDNA 2 / GFX1013 shaders for unsupported instructions and generate detailed logs.
 
 Analyzes disassembly (.asm, .s, .txt), binary shader records, or RPF archives,
-identifies instructions not yet supported by scarlett2windows pixel_aot translator,
+identifies instructions not yet supported by scarlett-recomp pixel_aot translator,
 and correlates them with the AMD RDNA 2 Instruction Set Architecture (ISA).
 """
 
@@ -1162,7 +1162,7 @@ def make_progress_bar(percentage: float, width: int = 24, unicode_blocks: bool =
 
 
 def get_implementation_target(opcode: str, category: str) -> str:
-    """Identify target file and subsystem in scarlett2windows for an opcode."""
+    """Identify target file and subsystem in scarlett-recomp for an opcode."""
     op = opcode.lower()
     if category == CROSS_LANE_VALU_CATEGORY:
         return "`tools/pixel_aot.py` (Wave lane layout, active lanes and bound control)"
@@ -1305,7 +1305,7 @@ def generate_progress_dashboard(results: list[dict], output_dir: Path) -> tuple[
     # PROGRESS.md
     md_file = output_dir / "PROGRESS.md"
     with md_file.open("w", encoding="utf-8") as f:
-        f.write("# scarlett2windows: RDNA 2 Shader Compatibility Status\n\n")
+        f.write("# scarlett-recomp: RDNA 2 Shader Compatibility Status\n\n")
         f.write(f"Updated: `{timestamp}` | Reference: AMD RDNA 2 ISA (GFX10) | Scope: Xbox Series X|S Shaders\n\n")
 
         f.write("## Overall Status\n\n")
@@ -1367,7 +1367,7 @@ def generate_reports(results: list[dict], output_dir: Path):
         output_dir.mkdir(parents=True, exist_ok=True)
     except PermissionError:
         import tempfile
-        fallback = Path(tempfile.gettempdir()) / "xbox2windows-shader-scan"
+        fallback = Path(tempfile.gettempdir()) / "scarlett-recomp-shader-scan"
         fallback.mkdir(parents=True, exist_ok=True)
         print(f"[!] Warning: Cannot write to '{output_dir}'. Falling back to '{fallback}'.", file=sys.stderr)
         output_dir = fallback
@@ -1417,7 +1417,7 @@ def generate_reports(results: list[dict], output_dir: Path):
 
     # Save Markdown
     with md_path.open("w", encoding="utf-8") as f:
-        f.write("# scarlett2windows: RDNA 2 Shader Compatibility Scan Report\n\n")
+        f.write("# scarlett-recomp: RDNA 2 Shader Compatibility Scan Report\n\n")
         f.write("Generated analysis comparing scanned shader instructions against `tools/pixel_aot.py` lowering capabilities.\n")
         f.write("Reference: **AMD RDNA 2 Shader Instruction Set Architecture (ISA)** manual.\n\n")
 

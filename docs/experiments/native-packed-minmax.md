@@ -24,14 +24,14 @@ denormal mode is refused.
 The public external emulator packed-FP16 work helped identify this family as a
 recompiler capability to check. The observation was made on 2026-11-27
 at its merged commit `34b35b526e3bfbb8a6f22c11035cb051174ac6f1` under
-GPL-2.0. The DXIL lowering and fixtures were written in scarlett2windows.
+GPL-2.0. The DXIL lowering and fixtures were written in scarlett-recomp.
 
 
 
 Instruction forms and half selectors follow AMD's public ISA and LLVM
 21.1.0 syntax documentation. The LLVM revision observed on 2026-11-27
 was `3623fe661ae35c6c80ac221f14d85be76aa870f1` (Apache-2.0 with the
-LLVM exception). The existing HLSL path provides the scarlett2windows
+LLVM exception). The existing HLSL path provides the scarlett-recomp
 reference for the selected halves and floating-point edge behavior.
 [AMD RDNA 2 ISA, §12.10](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf)
 [LLVM 21.1.0 GFX1030 syntax](https://releases.llvm.org/21.1.0/docs/AMDGPU/AMDGPUAsmGFX1030.html#vop3p)

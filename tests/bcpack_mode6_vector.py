@@ -1,4 +1,4 @@
-"""Source-built BCPack/BC7 pair supplied by timelery in scarlett2windows issue #442.
+"""Source-built BCPack/BC7 pair supplied by timelery in scarlett-recomp issue #442.
 
 The input uses no preset history. Both byte strings are fixed test data, so a
 decoder can consume the input without depending on the encoder that made it.

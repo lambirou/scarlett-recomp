@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Extract shaders from Xbox Scarlett shaders.rpf archive.
+Extract shader records from an RPF resource archive.
 
 Extracts DXBC containers and raw AMD GFX1013 (RDNA 2) machine code binaries
 organized by shader stage (pixel, vertex, compute, mesh, geometry).
@@ -133,13 +133,13 @@ def extract_shaders(
     length_prefixed_names: bool = False,
 ):
     """
-    Scan shaders.rpf and extract shaders into organized folders.
+    Scan the supplied archive and extract shaders into organized folders.
     """
     output_dir = output_dir.resolve()
     try:
         output_dir.mkdir(parents=True, exist_ok=True)
     except PermissionError:
-        fallback = Path(tempfile.gettempdir()) / "xbox2windows-shaders"
+        fallback = Path(tempfile.gettempdir()) / "scarlett-recomp-shaders"
         fallback.mkdir(parents=True, exist_ok=True)
         print(f"[!] Warning: Cannot write to '{output_dir}'. Falling back to '{fallback}'.", file=sys.stderr)
         output_dir = fallback
@@ -308,7 +308,7 @@ def extract_shaders(
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("archive", type=Path, help="Path to shaders.rpf file")
+    parser.add_argument("archive", type=Path, help="Path to an RPF resource archive")
     parser.add_argument(
         "--output-dir",
         type=Path,

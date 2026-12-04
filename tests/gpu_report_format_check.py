@@ -9,7 +9,7 @@ RUNNER = ROOT / "tools" / "gpu-check" / "Run-GpuCheck.ps1"
 PACKAGE = ROOT / "tools" / "package-gpu-check.ps1"
 PACKAGE_README = ROOT / "tools" / "gpu-check" / "README.md"
 README = ROOT / "README.md"
-THREAD_URL = "https://github.com/lambirou/scarlett2windows/issues"
+THREAD_URL = "https://github.com/lambirou/scarlett-recomp/issues"
 EXPECTED_TESTS = (
     "dual-uav",
     "texture-mips",
@@ -138,7 +138,7 @@ class GpuReportFormatChecks(unittest.TestCase):
 
     def test_clean_build_report_links_to_an_installed_issue_template(self):
         guide = (ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8")
-        link = re.search(r"\[build bug report\]\(https://github\.com/lambirou/scarlett2windows/issues/new\?template=([^/)]+)\)", guide)
+        link = re.search(r"\[build bug report\]\(https://github\.com/lambirou/scarlett-recomp/issues/new\?template=([^/)]+)\)", guide)
         self.assertIsNotNone(link)
         template = ROOT / ".github" / "ISSUE_TEMPLATE" / link.group(1)
         self.assertTrue(template.is_file(), template)

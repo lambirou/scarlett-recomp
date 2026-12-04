@@ -154,7 +154,7 @@ def check_cli_positive():
 
     with tempfile.TemporaryDirectory() as raw:
         work = Path(raw)
-        archive = work / "shaders.rpf"
+        archive = work / "sample.rpf"
         archive.write_bytes(archive_bytes)
 
         # 1. --format native + --length-prefixed-names (pixel/compute native .bin, vertex fallback .dxbc)
@@ -166,7 +166,7 @@ def check_cli_positive():
             ])
         assert rc == 0, rc
         manifest = json.loads((out_native / "manifest.json").read_text(encoding="utf-8"))
-        assert manifest["archive"] == "shaders.rpf"
+        assert manifest["archive"] == "sample.rpf"
         assert manifest["format"] == "native"
         assert manifest["total_extracted"] == 3
         assert manifest["stage_distribution"] == {"pixel": 1, "compute": 1, "vertex": 1}
@@ -228,7 +228,7 @@ def check_cli_negative():
 
     with tempfile.TemporaryDirectory() as raw:
         work = Path(raw)
-        archive = work / "shaders.rpf"
+        archive = work / "sample.rpf"
         archive.write_bytes(archive_bytes)
 
         # Missing archive -> SystemExit(1), output dir not created.
@@ -247,7 +247,7 @@ def check_cli_negative():
         orig_archive_bytes = archive.read_bytes()
         _expect_exit([str(archive), "--output-dir", str(archive)], fragment="must not match")
         assert archive.read_bytes() == orig_archive_bytes
-        alias = work / "sub" / ".." / "shaders.rpf"
+        alias = work / "sub" / ".." / "sample.rpf"
         _expect_exit([str(archive), "--output-dir", str(alias)], fragment="must not match")
         assert archive.read_bytes() == orig_archive_bytes
 

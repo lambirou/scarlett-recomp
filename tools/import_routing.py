@@ -1,4 +1,4 @@
-"""Shared candidate module routes for scarlett2windows PE import reports.
+"""Shared candidate module routes for scarlett-recomp PE import reports.
 
 The policy classifies import module names only. It does not resolve exports,
 prove a provider, or load the image.
@@ -17,12 +17,12 @@ ROUTES = ("hle", "windows", "stub", "unsupported")
 # explicit system DLLs plus the documented API-set prefixes.
 POLICY = {
     "hle": {
-        "xmem.dll": "scarlett2windows builds src/xmem_shim.cpp as xmem.dll",
-        "d3d12_xs.dll": "scarlett2windows builds src/d3d12_xs_shim.cpp as d3d12_xs.dll",
+        "xmem.dll": "scarlett-recomp builds src/xmem_shim.cpp as xmem.dll",
+        "d3d12_xs.dll": "scarlett-recomp builds src/d3d12_xs_shim.cpp as d3d12_xs.dll",
     },
     "stub": {
-        "xgameruntime.dll": "GDK runtime module; no implemented scarlett2windows provider in this tree",
-        "xg_xs.dll": "GDK console GPU module; no scarlett2windows shim in this tree",
+        "xgameruntime.dll": "GDK runtime module; no implemented scarlett-recomp provider in this tree",
+        "xg_xs.dll": "GDK console GPU module; no scarlett-recomp shim in this tree",
     },
     "windows": frozenset({
         "advapi32.dll",

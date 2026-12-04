@@ -88,7 +88,7 @@ std::vector<char> read_input(const char* name)
 }
 
 // WARP by default. "hardware" takes the first physical D3D12 adapter in high-performance
-// order or, with XBOX2WINDOWS_ADAPTER, the first whose description contains that value.
+// order or, with SCARLETT_RECOMP_ADAPTER, the first whose description contains that value.
 // No physical adapter is a capability skip (77); a filter that matches none is an error.
 void select_adapter(ComPtr<IDXGIFactory6>& factory, ComPtr<IDXGIAdapter1>& adapter)
 {
@@ -99,14 +99,14 @@ void select_adapter(ComPtr<IDXGIFactory6>& factory, ComPtr<IDXGIAdapter1>& adapt
         require(factory->EnumWarpAdapter(IID_PPV_ARGS(&adapter)), "EnumWarpAdapter");
     } else if (size < sizeof(backend) && std::strcmp(backend, "hardware") == 0) {
         wchar_t wanted[128]{};
-        const DWORD filter = GetEnvironmentVariableW(L"XBOX2WINDOWS_ADAPTER", wanted, 128);
-        if (filter >= 128) fail("XBOX2WINDOWS_ADAPTER is longer than 127 characters");
+        const DWORD filter = GetEnvironmentVariableW(L"SCARLETT_RECOMP_ADAPTER", wanted, 128);
+        if (filter >= 128) fail("SCARLETT_RECOMP_ADAPTER is longer than 127 characters");
         for (UINT i = 0;; ++i) {
             const HRESULT hr = factory->EnumAdapterByGpuPreference(i, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
                                                                    IID_PPV_ARGS(adapter.ReleaseAndGetAddressOf()));
             if (hr == DXGI_ERROR_NOT_FOUND) {
                 if (filter) {
-                    std::fprintf(stderr, "No D3D12 hardware adapter matches XBOX2WINDOWS_ADAPTER=%ls\n", wanted);
+                    std::fprintf(stderr, "No D3D12 hardware adapter matches SCARLETT_RECOMP_ADAPTER=%ls\n", wanted);
                     throw Failure{};
                 }
                 std::fputs("no D3D12 physical adapter\n", stderr);

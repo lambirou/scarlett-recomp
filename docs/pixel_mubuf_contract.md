@@ -196,7 +196,7 @@ adapter, driver, Windows build, commit and debug-layer state.
 
 ## References
 
-- scarlett2windows issue #319
+- scarlett-recomp issue #319
 -
 - [AMD RDNA 2 instruction-set reference](https://gpuopen.com/download/rdna2-shader-instruction-set-architecture.pdf)
 -

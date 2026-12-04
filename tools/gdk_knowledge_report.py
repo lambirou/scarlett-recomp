@@ -26,7 +26,7 @@ import sys
 from collections import defaultdict
 
 
-SCHEMA = "xbox2windows.gdk_knowledge/1"
+SCHEMA = "scarlett-recomp.gdk_knowledge/1"
 TOOL = "gdk_knowledge_report"
 VERSION = 1
 CATEGORIES = ("layouts", "abi", "exports", "behavior", "platform", "shaders")

@@ -1,12 +1,12 @@
 # AGENTS.md
 
-This file is for coding agents working in scarlett2windows. Read `CONTRIBUTING.md` and
+This file is for coding agents working in scarlett-recomp. Read `CONTRIBUTING.md` and
 `docs/experiments.md` before changing behavior. If this file conflicts with those
 documents, they take precedence.
 
 ## Project
 
-scarlett2windows is a static-recompilation research project for Xbox Series X|S
+scarlett-recomp is a static-recompilation research project for Xbox Series X|S
 (Scarlett) software on x64 Windows. The CPU experiments translate source-built
 x64 functions from PE machine code through C++ to Windows DLLs. The shader
 experiments translate selected gfx1013 programs to desktop DXIL. The repository

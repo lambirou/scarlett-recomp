@@ -42,7 +42,7 @@ Commands (PowerShell, at the repository root, after `. .\tools\dev.ps1`; addrlib
 `tools/fetch_addrlib.py`):
 
 ```powershell
-cmake --preset dev -DXBOX2WINDOWS_ADDRLIB_DIR=<mesa>/src/amd/addrlib
+cmake --preset dev -DSCARLETT_RECOMP_ADDRLIB_DIR=<mesa>/src/amd/addrlib
 cmake --build --preset dev
 ctest --preset dev --no-tests=error -R '^startup_gfx10_layout'
 ctest --preset dev --no-tests=error -R '^startup_address_console_(warp|hardware|linear_unpadded_(warp|hardware))$' -V

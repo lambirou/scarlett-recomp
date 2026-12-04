@@ -8,7 +8,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //
 // rANS interval and probability tables (BASE_TABLE, FREQ_TABLE, RF_TABLE, RN_TABLE, RS_TABLE)
-// derived from Microsoft silicon-rans (commit 2f6827d / vendor rev 5bf5cc56 + scarlett2windows multi-lane extensions).
+// derived from Microsoft silicon-rans (commit 2f6827d / vendor rev 5bf5cc56 + scarlett-recomp multi-lane extensions).
 // SPDX-License-Identifier: MIT
 #pragma once
 #include <cstdint>

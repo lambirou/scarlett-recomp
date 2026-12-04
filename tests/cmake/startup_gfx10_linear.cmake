@@ -3,9 +3,9 @@
 # textures with addrlib's SW_LINEAR (Mesa 25.1.0, src/amd/addrlib, MIT) and skips (77) without addrlib.
 add_test(NAME startup_gfx10_layout_linear_order_control COMMAND startup_gfx10_layout_check --mutate linear-largest-first)
 set_tests_properties(startup_gfx10_layout_linear_order_control PROPERTIES WILL_FAIL TRUE)
-if(XBOX2WINDOWS_ADDRLIB_DIR)
+if(SCARLETT_RECOMP_ADDRLIB_DIR)
     target_link_libraries(startup_gfx10_layout_check PRIVATE xbw_addrlib)
-    target_compile_definitions(startup_gfx10_layout_check PRIVATE XBOX2WINDOWS_HAVE_ADDRLIB)
+    target_compile_definitions(startup_gfx10_layout_check PRIVATE SCARLETT_RECOMP_HAVE_ADDRLIB)
 endif()
 add_test(NAME startup_gfx10_layout_linear_addrlib COMMAND startup_gfx10_layout_check --addrlib)
 set_tests_properties(startup_gfx10_layout_linear_addrlib PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)

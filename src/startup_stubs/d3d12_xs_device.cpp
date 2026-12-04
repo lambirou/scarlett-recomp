@@ -11082,7 +11082,7 @@ void draw_overlay(LONG frame, double seconds)
     SetTextColor(dc, RGB(230, 232, 236));
     char text[640];
     std::snprintf(text, sizeof(text),
-                  "scarlett2windows startup experiment (diagnostic overlay)\n\n"
+                  "scarlett-recomp startup experiment (diagnostic overlay)\n\n"
                   "Frame %ld presented, %.1f s since the first, %.1f fps; %ld draw and state calls recorded.\n"
                   "%s%s",
                   frame, seconds, seconds > 0 ? frame / seconds : 0.0, draw_calls_seen,
@@ -11486,7 +11486,7 @@ HRESULT __stdcall queue_present(Wrapper* self, UINT planes, const void* plane_pa
         if (frame % 30 == 0) {
             // About 100 fixed characters, the revision (at most 46) and three numbers fit in 256.
             wchar_t text[256];
-            swprintf(text, 256, L"scarlett2windows %ls - frame %ld, %.1f fps, %ld translated draws (title bar is diagnostics, picture is game output)",
+            swprintf(text, 256, L"scarlett-recomp %ls - frame %ld, %.1f fps, %ld translated draws (title bar is diagnostics, picture is game output)",
                      x2w_build_rev_w, frame, frame * 1000.0 / (now - started ? now - started : 1), translated_draws);
             SetWindowTextW(output_window(), text);
         }

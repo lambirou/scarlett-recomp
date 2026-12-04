@@ -392,7 +392,7 @@ def check_dispatch(dxc, runner, adapter, control=None):
             return 77
         diagnostics = []
         for line in run.stderr.splitlines():
-            if adapter == 'hardware' and line.startswith('XBOX2WINDOWS_ADAPTER: skipping '):
+            if adapter == 'hardware' and line.startswith('SCARLETT_RECOMP_ADAPTER: skipping '):
                 print(line, file=sys.stderr)
             else:
                 diagnostics.append(line)

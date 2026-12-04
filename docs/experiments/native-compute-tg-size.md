@@ -17,7 +17,7 @@ in the 256-thread group and 96 in the 128-thread group, starting at word
 64 and word 32 respectively.
 
 ```powershell
-$env:XBOX2WINDOWS_ADAPTER = 'NVIDIA GeForce RTX 5080'
+$env:SCARLETT_RECOMP_ADAPTER = 'NVIDIA GeForce RTX 5080'
 ctest --preset dev --no-tests=error -R '^native_compute_tg_size_' -V
 ctest --preset release --no-tests=error -R '^native_compute_tg_size_' -V
 ```

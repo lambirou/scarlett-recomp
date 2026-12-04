@@ -57,7 +57,7 @@ bool contains_ignoring_case(const wchar_t* text, const wchar_t* part)
     return false;
 }
 
-// Without XBOX2WINDOWS_ADAPTER, the first D3D12 hardware adapter in high-performance order is used.
+// Without SCARLETT_RECOMP_ADAPTER, the first D3D12 hardware adapter in high-performance order is used.
 // With it, the first whose description contains the value, ignoring case, so a PC with several GPUs
 // can test each one. A value that matches no adapter is an error, not a skipped test.
 ComPtr<IDXGIAdapter1> select_adapter(IDXGIFactory6* factory, bool warp, ComPtr<ID3D12Device>& device
@@ -87,14 +87,14 @@ ComPtr<IDXGIAdapter1> select_adapter(IDXGIFactory6* factory, bool warp, ComPtr<I
         return adapter;
     }
     wchar_t wanted[128]{};
-    const DWORD filter = GetEnvironmentVariableW(L"XBOX2WINDOWS_ADAPTER", wanted, 128);
-    if (filter >= 128) throw std::runtime_error("XBOX2WINDOWS_ADAPTER is longer than 127 characters");
+    const DWORD filter = GetEnvironmentVariableW(L"SCARLETT_RECOMP_ADAPTER", wanted, 128);
+    if (filter >= 128) throw std::runtime_error("SCARLETT_RECOMP_ADAPTER is longer than 127 characters");
     for (UINT index = 0;; ++index) {
         HRESULT hr = factory->EnumAdapterByGpuPreference(index, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
                                                         IID_PPV_ARGS(adapter.ReleaseAndGetAddressOf()));
         if (hr == DXGI_ERROR_NOT_FOUND) {
             if (!filter) return {};
-            std::fprintf(stderr, "No D3D12 hardware adapter matches XBOX2WINDOWS_ADAPTER=%ls\n", wanted);
+            std::fprintf(stderr, "No D3D12 hardware adapter matches SCARLETT_RECOMP_ADAPTER=%ls\n", wanted);
             throw std::runtime_error("Select adapter");
         }
         check(hr, "Enumerate hardware");
@@ -104,7 +104,7 @@ ComPtr<IDXGIAdapter1> select_adapter(IDXGIFactory6* factory, bool warp, ComPtr<I
         if (!filter || contains_ignoring_case(desc.Description, wanted)) {
             if (SUCCEEDED(create_device(adapter.Get()))) return adapter;
         } else if (supports_d3d12(adapter.Get())) {
-            std::fprintf(stderr, "XBOX2WINDOWS_ADAPTER: skipping %ls\n", desc.Description);
+            std::fprintf(stderr, "SCARLETT_RECOMP_ADAPTER: skipping %ls\n", desc.Description);
         }
     }
 }

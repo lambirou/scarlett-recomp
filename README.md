@@ -1,6 +1,6 @@
-# scarlett2windows
+# scarlett-recomp
 
-scarlett2windows is a research project for static recompilation of Xbox Series X|S (Scarlett) code on x64 Windows. It translates selected x64 machine code to C++ and selected gfx1013 shaders to desktop DXIL. Use source-built fixtures, synthetic inputs, or public samples with a documented license.
+scarlett-recomp is a research project for static recompilation of Xbox Series X|S (Scarlett) code on x64 Windows. It translates selected x64 machine code to C++ and selected gfx1013 shaders to desktop DXIL. Use source-built fixtures, synthetic inputs, or public samples with a documented license.
 
 See the [build instructions](#first-build) and [contribution guide](CONTRIBUTING.md).
 
@@ -33,8 +33,8 @@ Use Windows SDK 10.0.26100 for new installations. A contributor using SDK 10.0.2
 Visual Studio 2019 Build Tools (MSVC 14.29) build every target except the five CRT-free TLS EXE fixtures (`cpu_exe_tls*`), because that compiler leaves their thread-local initializers to the C runtime. For the same reason `cpu_native_tls_value` fails there, `cpu_package_main_image` lacks its fixture, and `xmem_attribute_scan` also sees the unused delay-load jump thunk that the 14.29 linker emits. Open PowerShell and run the following commands. If you already have a clone, start at `.\tools\dev.ps1`.
 
 ```powershell
-git clone https://github.com/lambirou/scarlett2windows.git
-cd scarlett2windows
+git clone https://github.com/lambirou/scarlett-recomp.git
+cd scarlett-recomp
 .\tools\dev.ps1
 python -m venv out/pe-env
 .\out\pe-env\Scripts\python.exe -m pip install -r requirements-dev.txt
@@ -58,7 +58,7 @@ verified on the host, without loading an EXE or DLL. [Scope and synthetic tests]
 
 - **DXC validation.** `shader_metadata_probe` skips when the validator lacks module-only validation. DXC 1.8.2502 is the first verified release that passes. A DXC that ships no separate `dxil.dll`, such as the 1.9.2602.17 of a later SDK servicing update, is validated through `dxcompiler.dll`. To use a separate DXC installation, configure with `cmake --preset dev -DDXC_EXECUTABLE=C:/path/to/dxc/bin/x64/dxc.exe`. [Results by release](docs/experiments.md#module-only-validation-by-dxc-release) · Original report · [DXC download](https://github.com/microsoft/DirectXShaderCompiler/releases/tag/v1.8.2502)
 - **Windows 10.** The source-built BVH buffer operations run on in-box WARP at SM 6.0. For WARP checks that require SM 6.5 or DXR, use the app-local Agility SDK and WARP packages. [BVH buffer operations](docs/experiments.md#bvh-buffer-operations-on-in-box-warp) · [Windows 10 setup](docs/experiments.md#windows-10-with-the-app-local-agility-sdk-and-warp)
-- **Path length.** Clone to a short path such as `C:\Users\<name>\Documents\scarlett2windows`. In a checkout about 150 characters deep, CMake's compiler check fails with MSVC error C1041 because the object paths under `out/build/dev` pass the 260-character limit.
+- **Path length.** Clone to a short path such as `C:\Users\<name>\Documents\scarlett-recomp`. In a checkout about 150 characters deep, CMake's compiler check fails with MSVC error C1041 because the object paths under `out/build/dev` pass the 260-character limit.
 - **Independent build.** A Windows 11 contributor reproduced the three smoke tests from a clean checkout at `71bb9f4` and again after an incremental rebuild at `2465837`. Toolchain, full-suite results and capability skips
 - **Zig cache.** The two Zig fixtures are built by `python -m ziglang build-exe`. If that step stops the build with `error: AccessDenied`, point both Zig caches at writable directories before configuring: `$env:ZIG_GLOBAL_CACHE_DIR = 'out/zig-global'` and `$env:ZIG_LOCAL_CACHE_DIR = 'out/zig-local'`. [Reproduction and measured before/after](docs/experiments.md#two-record-archive-reader-from-standard-startup)
 - **Carrier temp directory.** The TLS and `exe_aot_convert` fixtures create their carrier under `GetTempPathW`. If they fail with `cannot create the TLS carrier directory (error 5)`, that directory is not writable for the built executables on that host: set `TMP` and `TEMP` to a writable directory before running them. [Measured case](docs/experiments.md#tls-callbacks-and-the-entry-point)
@@ -187,7 +187,7 @@ Download the Windows x64 GPU check and SHA-256, verify and extract the ZIP, then
 .\Run-GpuCheck.ps1
 ```
 
-With a package built from current source, use `.\Run-GpuCheck.ps1 -Adapter Radeon` to select a hardware adapter by part of its name. For source builds, set `XBOX2WINDOWS_ADAPTER` before running CTest.
+With a package built from current source, use `.\Run-GpuCheck.ps1 -Adapter Radeon` to select a hardware adapter by part of its name. For source builds, set `SCARLETT_RECOMP_ADAPTER` before running CTest.
 
 Review `gpu-report-hardware.md` and attach its full contents to a GPU report issue. Reports with a failure or capability skip are welcome. [Package instructions](tools/gpu-check/README.md)
 
@@ -301,4 +301,4 @@ Maintainers link independent results to the original report and record the adapt
 
 ## License
 
-Original project code and documentation use the [MIT License](LICENSE). Third-party games, assets, SDKs and trademarks belong to their respective owners. scarlett2windows is an independent community project with no affiliation with the companies whose products it discusses.
+Original project code and documentation use the [MIT License](LICENSE). Third-party games, assets, SDKs and trademarks belong to their respective owners. scarlett-recomp is an independent community project with no affiliation with the companies whose products it discusses.

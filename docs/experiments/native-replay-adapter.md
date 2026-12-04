@@ -1,6 +1,6 @@
 # Identify the D3D12 adapter used by native compute replay
 
-`native_store_replay` honors `XBOX2WINDOWS_ADAPTER` as a case-insensitive
+`native_store_replay` honors `SCARLETT_RECOMP_ADAPTER` as a case-insensitive
 substring of a D3D12 hardware adapter's description. With the variable unset,
 it uses the default D3D12 device. With an unmatched or overlong filter, it
 exits with code 2 before constructing a shader pipeline or writing a readback.
@@ -16,7 +16,7 @@ From x64 Visual Studio Developer PowerShell with Python and DXC configured:
 ```powershell
 cmake --preset dev
 cmake --build --preset dev --target native_store_replay
-$env:XBOX2WINDOWS_ADAPTER = 'RTX 4070'
+$env:SCARLETT_RECOMP_ADAPTER = 'RTX 4070'
 ctest --preset dev --no-tests=error -j 1 -R '^native_(store_replay_adapter_controls|cvt_pk_u8_hardware)$' -V
 ```
 

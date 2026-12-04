@@ -437,7 +437,7 @@ def main(argv: list[str] | None = None) -> int:
     unexplained_failure = ctest_returncode != 0 and summary["failed"] == 0
     markdown = markdown_report(build_dir, selection, args.adapter, ctest_returncode, results, summary)
     payload = {
-        "schema": "xbox2windows-startup-ui-regression-matrix-v1",
+        "schema": "scarlett-recomp-startup-ui-regression-matrix-v1",
         "generated_at": datetime_module.datetime.now(
             datetime_module.timezone.utc
         ).isoformat(timespec="seconds"),

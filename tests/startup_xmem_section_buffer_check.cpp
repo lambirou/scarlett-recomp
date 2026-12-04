@@ -12,7 +12,7 @@
 //   (no case runs every case; --case <case> is accepted too)
 // Every mismatch prints "FAIL: <case>: ..." to stderr and exits non-zero,
 // so a WILL_FAIL mutation control fails loudly instead of passing silently.
-// Hardware mode honors XBOX2WINDOWS_ADAPTER and exits 77 when no hardware
+// Hardware mode honors SCARLETT_RECOMP_ADAPTER and exits 77 when no hardware
 // adapter is available; WARP never skips. A device without existing-heaps
 // support also exits 77, before the xmem.dll is loaded.
 //
@@ -455,7 +455,7 @@ int wmain(int argc, wchar_t** argv) try {
     bool unmatched = false;
     ComPtr<ID3D12Device> device = create_device(warp, unmatched);
     if (unmatched) {
-        std::fprintf(stderr, "FAIL: no D3D12 hardware adapter matches XBOX2WINDOWS_ADAPTER\n");
+        std::fprintf(stderr, "FAIL: no D3D12 hardware adapter matches SCARLETT_RECOMP_ADAPTER\n");
         return 1;
     }
     if (!device) {

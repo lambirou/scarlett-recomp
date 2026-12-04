@@ -5,16 +5,16 @@
 #include <cwchar>
 #include <iterator>
 
-// Hardware fixtures match XBOX2WINDOWS_ADAPTER against the DXGI description.
+// Hardware fixtures match SCARLETT_RECOMP_ADAPTER against the DXGI description.
 class AdapterNameFilter {
 public:
-    static constexpr char overlong_message[] = "XBOX2WINDOWS_ADAPTER is longer than 127 characters\n";
-    static constexpr char no_match_prefix[] = "No D3D12 hardware adapter matches XBOX2WINDOWS_ADAPTER=";
+    static constexpr char overlong_message[] = "SCARLETT_RECOMP_ADAPTER is longer than 127 characters\n";
+    static constexpr char no_match_prefix[] = "No D3D12 hardware adapter matches SCARLETT_RECOMP_ADAPTER=";
 
     // The CRT-free wave fixture uses these accessors with its own output and comparison routines.
     bool read_name()
     {
-        length = GetEnvironmentVariableW(L"XBOX2WINDOWS_ADAPTER", name, static_cast<DWORD>(std::size(name)));
+        length = GetEnvironmentVariableW(L"SCARLETT_RECOMP_ADAPTER", name, static_cast<DWORD>(std::size(name)));
         return length < std::size(name);
     }
 

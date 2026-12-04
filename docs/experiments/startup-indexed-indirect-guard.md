@@ -41,7 +41,7 @@ Two real Windows bugs surfaced during WARP+NVIDIA verification:
 [`tests/startup_indexed_indirect_guard_check.cpp`](../../tests/startup_indexed_indirect_guard_check.cpp)
 compiles the guard with `D3DCompile(..., "guard", "cs_5_0", ...)` and
 dispatches it once per case on WARP or hardware (`<warp|hardware> [<case>]`,
-hardware honoring `XBOX2WINDOWS_ADAPTER` and exiting 77 when no hardware
+hardware honoring `SCARLETT_RECOMP_ADAPTER` and exiting 77 when no hardware
 adapter is available; WARP never skips). The guard binds `b0` (Bounds),
 `t0` (`guest_args`), `t1` (`guest_indices`) and `u0` (`verified`) as root
 descriptors, so no descriptor heap is needed. `verified` is cleared to the

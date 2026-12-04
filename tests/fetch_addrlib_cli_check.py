@@ -96,7 +96,7 @@ class FetchAddrlibCliPositiveTests(unittest.TestCase):
             self.assertEqual(stderr, "")
             addrlib = dest.resolve() / F.SUBDIR
             self.assertIn(f"addrlib {F.COMMIT} at {addrlib}", stdout)
-            self.assertIn(f"configure with -DXBOX2WINDOWS_ADDRLIB_DIR={addrlib.as_posix()}", stdout)
+            self.assertIn(f"configure with -DSCARLETT_RECOMP_ADDRLIB_DIR={addrlib.as_posix()}", stdout)
             self.assertEqual(
                 [cmd[1] for cmd, _ in calls],
                 ["init", "remote", "sparse-checkout", "fetch", "checkout", "status", "rev-parse"],

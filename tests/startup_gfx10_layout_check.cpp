@@ -410,11 +410,11 @@ void check_address_textures()
 }
 } // namespace
 
-#ifndef XBOX2WINDOWS_HAVE_ADDRLIB
+#ifndef SCARLETT_RECOMP_HAVE_ADDRLIB
 int addrlib_linear_check()
 {
     std::puts("startup_gfx10_layout --addrlib: SKIP (built without addrlib; run tools/fetch_addrlib.py and configure with "
-              "-DXBOX2WINDOWS_ADDRLIB_DIR=<mesa>/src/amd/addrlib)");
+              "-DSCARLETT_RECOMP_ADDRLIB_DIR=<mesa>/src/amd/addrlib)");
     return 77;
 }
 #else

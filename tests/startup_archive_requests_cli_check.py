@@ -80,7 +80,7 @@ class ArchiveRequestsCliPositiveTests(unittest.TestCase):
 
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
-            archive = root / "shaders.rpf"
+            archive = root / "sample.rpf"
             archive.write_bytes(archive_bytes)
             roots_dir = root / "roots"
             roots_dir.mkdir()
@@ -125,7 +125,7 @@ class ArchiveRequestsCliPositiveTests(unittest.TestCase):
 
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
-            archive = root / "shaders.rpf"
+            archive = root / "sample.rpf"
             archive.write_bytes(archive_bytes)
             cache = root / "cache_with_root"
             cache.mkdir()
@@ -232,7 +232,7 @@ class ArchiveRequestsCliNegativeAndMutationTests(unittest.TestCase):
         archive_bytes, _, _ = _synthetic_pair_archive()
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
-            archive = root / "shaders.rpf"
+            archive = root / "sample.rpf"
             archive.write_bytes(archive_bytes)
             sub = root / "sub"
             sub.mkdir()
@@ -257,7 +257,7 @@ class ArchiveRequestsCliNegativeAndMutationTests(unittest.TestCase):
             )
 
             # 1) Cache colliding with archive via relative alias (resolve()) and hardlink (samefile()).
-            archive_alias = sub / ".." / "shaders.rpf"
+            archive_alias = sub / ".." / "sample.rpf"
             hardlink_archive = root / "shaders_hardlink.rpf"
             os.link(archive, hardlink_archive)
             self.assertNotEqual(archive.resolve(), hardlink_archive.resolve())
@@ -308,7 +308,7 @@ class ArchiveRequestsCliNegativeAndMutationTests(unittest.TestCase):
 
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
-            archive = root / "shaders.rpf"
+            archive = root / "sample.rpf"
             archive.write_bytes(archive_bytes)
             absent_roots = root / "absent_roots"
             cache = root / "cache"
@@ -370,7 +370,7 @@ class ArchiveRequestsCliNegativeAndMutationTests(unittest.TestCase):
         archive_bytes, _, _ = _synthetic_pair_archive()
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
-            archive = root / "shaders.rpf"
+            archive = root / "sample.rpf"
             archive.write_bytes(archive_bytes)
             roots_dir = root / "roots"
             roots_dir.mkdir()

@@ -32,7 +32,7 @@ try {
 
     $files = 'offscreen_check.exe', 'Run-GpuCheck.ps1', 'README.md', 'LICENSE', 'SOURCE_COMMIT.txt', 'cases' |
         ForEach-Object { Join-Path $stage $_ }
-    $name = 'scarlett2windows-GpuCheck-win-x64.zip'
+    $name = 'scarlett-recomp-GpuCheck-win-x64.zip'
     $zip = Join-Path $output $name
     Compress-Archive -LiteralPath $files -DestinationPath $zip -Force
     $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -56,7 +56,7 @@ try {
         $report -notmatch [regex]::Escape($revision) -or
         $report -notmatch '### Summary' -or
         $report -notmatch '### Submit this report' -or
-        $report -notmatch 'https://github.com/lambirou/scarlett2windows/issues') {
+        $report -notmatch 'https://github.com/lambirou/scarlett-recomp/issues') {
         throw 'The extracted package is missing a required WARP pass, source revision or submit path.'
     }
 } finally {

@@ -80,7 +80,7 @@ Windows verification of `native_compute_manifest_reasons`,
 `native_compute_manifest_reasons_requests` and
 `startup_compute_comparison_srv_(controls|warp|hardware)` on `d473b572`
 (NVIDIA GeForce RTX 4050 Laptop GPU 10de:28e1, driver 32.0.15.9186,
-`XBOX2WINDOWS_ADAPTER=NVIDIA`): `dev` 5 passed / 2 skipped (5.53s),
+`SCARLETT_RECOMP_ADAPTER=NVIDIA`): `dev` 5 passed / 2 skipped (5.53s),
 `release` 5 passed / 2 skipped (6.16s); the skips are 77 on Win11 WARP
 `range=4..4` (`native_comparison_pso_warp`,
 `startup_compute_comparison_srv_warp`). `native_compute_manifest_reasons`

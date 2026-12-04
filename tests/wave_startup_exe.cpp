@@ -1,11 +1,11 @@
 // CRT-free startup attempt for a forced-wave compute pipeline (Refs #870, compare #1132).
 //
 // The entry point enables the D3D12 debug layer when it is installed, creates a device on WARP or on
-// the first hardware adapter (XBOX2WINDOWS_ADAPTER filters by description), records the adapter's
+// the first hardware adapter (SCARLETT_RECOMP_ADAPTER filters by description), records the adapter's
 // D3D12_OPTIONS1 wave lane range, and calls CreateComputePipelineState once with the shader variant
 // built into this EXE: no WaveSize attribute, [WaveSize(4)] or [WaveSize(32)]. It prints the exact
 // HRESULT and every debug-layer message stored by that call. When creation succeeds it dispatches one
-// 64-thread group and reads back WaveGetLaneCount() from every invocation. XBOX2WINDOWS_DEBUG_LAYER=off
+// 64-thread group and reads back WaveGetLaneCount() from every invocation. SCARLETT_RECOMP_DEBUG_LAYER=off
 // repeats the attempt without the debug layer.
 //
 // Exit codes: 0 when the outcome matches the reported capabilities (created, and the readback is a
@@ -207,7 +207,7 @@ int select_adapter(IDXGIFactory6* factory, IDXGIAdapter1** selected, ID3D12Devic
         adapter->Release();
     }
     if (*wanted) {
-        write(name_matched ? "No D3D12-capable hardware adapter matches XBOX2WINDOWS_ADAPTER="
+        write(name_matched ? "No D3D12-capable hardware adapter matches SCARLETT_RECOMP_ADAPTER="
                            : AdapterNameFilter::no_match_prefix);
         write_wide(wanted);
         write("\n");
@@ -322,13 +322,13 @@ int run()
     write(WAVE_STARTUP_WIDTH ? "" : " (no attribute)");
     write(" adapter_kind=");
     write(WAVE_STARTUP_WARP ? "warp\n" : "hardware\n");
-    // XBOX2WINDOWS_DEBUG_LAYER=off runs the same attempt without the layer, as a title would.
+    // SCARLETT_RECOMP_DEBUG_LAYER=off runs the same attempt without the layer, as a title would.
     wchar_t layer[4]{};
-    const DWORD layer_length = GetEnvironmentVariableW(L"XBOX2WINDOWS_DEBUG_LAYER", layer, 4);
+    const DWORD layer_length = GetEnvironmentVariableW(L"SCARLETT_RECOMP_DEBUG_LAYER", layer, 4);
     const bool layer_off = layer_length == 3 && fold(layer[0]) == L'o' && fold(layer[1]) == L'f' && fold(layer[2]) == L'f';
     ID3D12Debug* debug = nullptr;
     if (layer_off) {
-        write("debug_layer=off (XBOX2WINDOWS_DEBUG_LAYER)\n");
+        write("debug_layer=off (SCARLETT_RECOMP_DEBUG_LAYER)\n");
     } else {
         const HRESULT debug_hr = D3D12GetDebugInterface(IID_PPV_ARGS(&debug));
         if (debug) debug->EnableDebugLayer();

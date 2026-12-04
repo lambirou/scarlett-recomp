@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare one GDK runtime fixture against the GRDK and the scarlett2windows shim.
+"""Compare one GDK runtime fixture against the GRDK and the scarlett-recomp shim.
 
 The reference executable links the installed gaming runtime and is run with the
 inbox xgameruntime.dll. The candidate links the shim's import library and runs

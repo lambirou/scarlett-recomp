@@ -255,7 +255,7 @@ column. The same pipeline translated with pairing by number reads COLOR and fail
 ## Output window and fallback diagnostics
 
 The desktop swap chain has its own top-level window, class `X2WOutputWindow`.
-Its title starts with `scarlett2windows <rev>`, where `<rev>` is `git rev-parse --short=8 HEAD` of the
+Its title starts with `scarlett-recomp <rev>`, where `<rev>` is `git rev-parse --short=8 HEAD` of the
 source tree the shim was built from, with `-dirty` for uncommitted changes to tracked files, or `unknown`
 without git. The `D3D12XboxCreateDevice` log line ends with the same `build=<rev>`. The build refreshes
 the revision on every build (`cmake/x2w_build_rev.cmake`). `ctest --preset dev --no-tests=error -R
@@ -375,7 +375,7 @@ When the adapter lacks typed UAV support for B5G5R5A1_UNORM or render-target sup
 B4G4R4A4_UNORM, the wrapper uses an R8G8B8A8_UNORM null descriptor if that format supports the
 requested view. This applies only to Texture2D views with no resource or counter. Run
 `ctest --preset dev --no-tests=error -R '^startup_null_views_' -V` against your build
-directory to exercise both slots on hardware and WARP. On Windows 11 build 26300.9974 two adapters on one machine split. An RTX 5080 Laptop (32.0.15.8142) lacks the typed UAV and render-target support the rule keys on and reports `slot 19 format 86 -> 28; slot 20 format 115 -> 28`; an Intel Arc 140T (32.0.101.8132) has it, like in-box WARP 10.0.26100.9818, and both report `slot 19 format 86 -> 86; slot 20 format 115 -> 115`. Physical versus WARP is therefore not the discriminator; select the adapter with `XBOX2WINDOWS_ADAPTER=intel` or `XBOX2WINDOWS_ADAPTER=nvidia` and read the two lines.
+directory to exercise both slots on hardware and WARP. On Windows 11 build 26300.9974 two adapters on one machine split. An RTX 5080 Laptop (32.0.15.8142) lacks the typed UAV and render-target support the rule keys on and reports `slot 19 format 86 -> 28; slot 20 format 115 -> 28`; an Intel Arc 140T (32.0.101.8132) has it, like in-box WARP 10.0.26100.9818, and both report `slot 19 format 86 -> 86; slot 20 format 115 -> 115`. Physical versus WARP is therefore not the discriminator; select the adapter with `SCARLETT_RECOMP_ADAPTER=intel` or `SCARLETT_RECOMP_ADAPTER=nvidia` and read the two lines.
 Because WARP keeps both formats, `startup_null_texture_view` checks the rule without a GPU: fake
 adapters answer the format queries, and the check covers a packed format with or without its use,
 one with only the other slot's use, R8G8B8A8 with one use or none, failed queries, and the other
@@ -3521,7 +3521,7 @@ These are measured on one executable; treat them as hypotheses for others.
   clip. `RASTERIZER1` stores depth bias as a float; a value that is not an integer in the desktop range
   refuses the pipeline. Run `ctest --preset release --no-tests=error -R "^startup_stream_rasterizer_"`
   to check all 32 pixels for front and back culling, with each front-face winding and both stream
-  subobject types. On a multi-GPU system, set `XBOX2WINDOWS_ADAPTER` to a case-insensitive substring of
+  subobject types. On a multi-GPU system, set `SCARLETT_RECOMP_ADAPTER` to a case-insensitive substring of
   the adapter description to select hardware for the startup stream, rasterizer and depth fixtures.
   An unmatched hardware selector fails the test. The WARP fixtures always select the software adapter.
   The ignore control expects the no-cull readback and fails. Stream depth-stencil state is already

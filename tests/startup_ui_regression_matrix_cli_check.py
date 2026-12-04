@@ -140,7 +140,7 @@ class UiRegressionMatrixCliPositiveTests(unittest.TestCase):
             self.assertEqual(len(invocations.read_text(encoding="utf-8").splitlines()), 2)
 
             payload = json.loads(json_out.read_text(encoding="utf-8"))
-            self.assertEqual(payload["schema"], "xbox2windows-startup-ui-regression-matrix-v1")
+            self.assertEqual(payload["schema"], "scarlett-recomp-startup-ui-regression-matrix-v1")
             self.assertEqual(payload["summary"], {"selected": 8, "passed": 3, "skipped": 4, "failed": 1})
             md_text = md_out.read_text(encoding="utf-8")
             self.assertIn("# Startup UI regression matrix", md_text)

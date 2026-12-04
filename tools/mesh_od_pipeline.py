@@ -447,7 +447,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--dxc", type=Path, help="DXC executable")
     parser.add_argument("--renderer", type=Path, help="offscreen_check executable")
     parser.add_argument("--adapter", choices=("hardware", "warp"),
-                        help="offscreen_check backend; XBOX2WINDOWS_ADAPTER selects the hardware adapter")
+                        help="offscreen_check backend; SCARLETT_RECOMP_ADAPTER selects the hardware adapter")
     parser.add_argument("--variants", default=DEFAULT_CHECK_VARIANTS,
                         help=f"comma-separated variants (default: {DEFAULT_CHECK_VARIANTS})")
     parser.add_argument("--repeat", type=int, default=1, help="reference draws per blob (default: 1)")

@@ -17,7 +17,7 @@
 #include <cwchar>
 
 // As in offscreen_check: the first D3D12 hardware adapter in high-performance order, so a hybrid
-// laptop measures its discrete GPU. With XBOX2WINDOWS_ADAPTER, the first whose description
+// laptop measures its discrete GPU. With SCARLETT_RECOMP_ADAPTER, the first whose description
 // contains the value, ignoring case; a value that matches no adapter sets `unmatched`.
 // `create(adapter, iid, out)` makes the device; the default is desktop D3D12CreateDevice.
 using CreateDeviceFn = HRESULT (*)(IUnknown* adapter, REFIID iid, void** device);
@@ -43,9 +43,9 @@ inline Microsoft::WRL::ComPtr<ID3D12Device> create_device(bool warp, bool& unmat
         return device;
     }
     wchar_t wanted[128]{};
-    const DWORD filter = GetEnvironmentVariableW(L"XBOX2WINDOWS_ADAPTER", wanted, 128);
+    const DWORD filter = GetEnvironmentVariableW(L"SCARLETT_RECOMP_ADAPTER", wanted, 128);
     if (filter >= 128) {
-        std::fputs("XBOX2WINDOWS_ADAPTER is longer than 127 characters\n", diagnostics);
+        std::fputs("SCARLETT_RECOMP_ADAPTER is longer than 127 characters\n", diagnostics);
         unmatched = true;
         return nullptr;
     }
@@ -65,7 +65,7 @@ inline Microsoft::WRL::ComPtr<ID3D12Device> create_device(bool warp, bool& unmat
         }
     }
     if (filter) {
-        std::fprintf(diagnostics, "No D3D12 hardware adapter matches XBOX2WINDOWS_ADAPTER=%ls\n", wanted);
+        std::fprintf(diagnostics, "No D3D12 hardware adapter matches SCARLETT_RECOMP_ADAPTER=%ls\n", wanted);
         unmatched = true;
     }
     return nullptr;

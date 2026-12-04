@@ -123,7 +123,7 @@ class LiveViewCliPositiveTests(unittest.TestCase):
             self.assertEqual(sleep_mock.call_count, 10)  # 10s countdown loop (0 polling sleeps since finished.txt exists)
 
             out = reconf_out.getvalue()
-            self.assertIn("scarlett2windows local startup experiment: live log of ", out)
+            self.assertIn("scarlett-recomp local startup experiment: live log of ", out)
             self.assertIn("module    engine.dll", out)
             self.assertIn("runtime   hello from runtime", out)
             self.assertIn("EXIT      3.0 exit 0x0", out)

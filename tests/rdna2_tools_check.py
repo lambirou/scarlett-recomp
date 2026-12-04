@@ -4071,7 +4071,7 @@ class TestRdna2Extractor(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
-            archive = tmp_path / "synthetic_shaders.rpf"
+            archive = tmp_path / "sample.rpf"
             archive.write_bytes(b"RPF_MAGIC_HEADER_PAD\0" + record)
 
             output_dir = tmp_path / "extracted"
@@ -4128,7 +4128,7 @@ class TestRdna2Extractor(unittest.TestCase):
         record = envelope(known_code, b"PS_CliTest")
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
-            archive = tmp_path / "cli_shaders.rpf"
+            archive = tmp_path / "sample.rpf"
             archive.write_bytes(b"RPF_MAGIC\0" + record)
             output_dir = tmp_path / "cli_out"
             script = Path(__file__).resolve().parents[1] / "tools" / "extract_shaders.py"

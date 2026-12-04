@@ -271,7 +271,7 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     parser.add_argument("--shader-control", type=Path)
-    parser.add_argument("--scene-records", action="store_true", help="Inspect compressed records in shaders.rpf")
+    parser.add_argument("--scene-records", action="store_true", help="Inspect compressed records in an RPF archive")
     parser.add_argument("--scene-validator", type=Path, help="Use the built root_probe.exe on one container per stage")
     args = parser.parse_args(argv)
     try:
@@ -331,8 +331,8 @@ def main(argv=None) -> int:
         except (OSError, ValueError) as exc:
             parser.exit(1, f"resource_inventory: {exc}\n")
     try:
-        focus = {name: probe_archive(root / name) for name in ("appdata0.rpf", "common.rpf", "shaders.rpf")
-                 if name in available}
+        focus = {path.relative_to(root).as_posix(): probe_archive(path)
+                 for path in sorted(root.rglob("*.rpf")) if path.is_file()}
     except (OSError, ValueError) as exc:
         parser.exit(1, f"resource_inventory: {exc}\n")
     report = {
@@ -340,11 +340,12 @@ def main(argv=None) -> int:
         "signature_counts": dict(Counter(r["signature"] for r in rows)), "files": rows,
         "outside_layout": [r["path"] for r in rows if not r["chunks"]],
         "scope": "Layout references describe installation; runtime reads and inner archive directories are unknown.",
-        "probe_scope": "Raw marker search covers the three entire archives. Sample up to 8 checksum-valid zlib streams at 16-byte aligned 78xx headers in first 4 MiB; limits 512 KiB input and 2 MiB output per candidate. No inference about remaining encoded content.",
+        "probe_scope": "Raw marker search covers each discovered RPF archive. Sample up to 8 checksum-valid zlib streams at 16-byte aligned 78xx headers in first 4 MiB; limits 512 KiB input and 2 MiB output per candidate. No inference about remaining encoded content.",
         "positive_control": control, "archive_probes": focus,
     }
     if args.scene_records or args.scene_validator is not None:
-        shaders_rpf = root / "shaders.rpf"
+        archives = sorted(root.rglob("*.rpf"))
+        scene_archive = next((path for path in archives if path.is_file()), None)
         validator = args.scene_validator
         try:
             if validator is not None:
@@ -352,11 +353,9 @@ def main(argv=None) -> int:
                     raise IsADirectoryError(f"scene validator is a directory: {validator}")
                 if not validator.is_file():
                     raise FileNotFoundError(f"scene validator not found: {validator}")
-            if shaders_rpf.is_dir():
-                raise IsADirectoryError(f"shaders.rpf is a directory: {shaders_rpf}")
-            if not shaders_rpf.is_file():
-                raise FileNotFoundError(f"missing shaders.rpf in {root}")
-            with shaders_rpf.open("rb") as stream:
+            if scene_archive is None:
+                raise FileNotFoundError(f"missing RPF archive in {root}")
+            with scene_archive.open("rb") as stream:
                 if stream.seek(0, 2):
                     with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
                         report["scene_records"] = scene_records(data, validator)

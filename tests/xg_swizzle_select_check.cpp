@@ -26,16 +26,16 @@
 // unordered-access target sets unordered, and a display target sets color and display. A forced-linear
 // request forbids every non-linear block.
 //
-// Returns 0 on pass, 1 on failure, and 77 (skip) when built without addrlib (XBOX2WINDOWS_ADDRLIB_DIR unset).
+// Returns 0 on pass, 1 on failure, and 77 (skip) when built without addrlib (SCARLETT_RECOMP_ADDRLIB_DIR unset).
 // With --mutate-linear-fallback the comparison must detect all nine mismatches.
 #include <cstdint>
 #include <cstdio>
 
-#ifndef XBOX2WINDOWS_HAVE_ADDRLIB
+#ifndef SCARLETT_RECOMP_HAVE_ADDRLIB
 int main()
 {
     std::puts("xg_swizzle_select: SKIP (built without addrlib; run tools/fetch_addrlib.py and configure with "
-              "-DXBOX2WINDOWS_ADDRLIB_DIR=<mesa>/src/amd/addrlib)");
+              "-DSCARLETT_RECOMP_ADDRLIB_DIR=<mesa>/src/amd/addrlib)");
     return 77;
 }
 #else

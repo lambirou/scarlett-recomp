@@ -1,7 +1,7 @@
 # GDK runtime oracle: GRDK and shim
 
 tools/gdk_runtime_oracle.py compiles the same original fixture twice: once
-against the GRDK import library and once against the scarlett2windows shim. It runs
+against the GRDK import library and once against the scarlett-recomp shim. It runs
 both executables, masks handles, console ids and per-user temp paths, and writes
 a normalized diff and a JSON report.
 
@@ -20,7 +20,7 @@ subcommands need no SDK:
 Measured on 28 November 2026, Windows 11 build 26200, the inbox
 xgameruntime.dll 10.0.26100.9656 and the local shim:
 
-| Observation | GRDK reference | scarlett2windows shim |
+| Observation | GRDK reference | scarlett-recomp shim |
 |---|---|---|
 | XGameRuntimeInitialize | S_OK | not exported |
 | XSystemGetDeviceType | 1 (Pc) | 1 (Pc) |

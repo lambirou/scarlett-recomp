@@ -1,9 +1,9 @@
 Packed RCAS coordinate readback — reproduction
-scarlett2windows base: 9b966513bc4819420c4936db3691f239f0a8063c
+scarlett-recomp base: 9b966513bc4819420c4936db3691f239f0a8063c
 Windows x64, LLVM 15.0.7 (clang.exe, llvm-objcopy.exe, LLVM-C.dll), Python 3, Windows SDK and MSVC.
 In an x64 VS developer shell inside tests/rcas_coordinate_readback:
   cl /nologo /EHsc readback.cpp /link d3d11.lib d3dcompiler.lib
-  python -B verify.py C:\path\to\scarlett2windows C:\path\to\LLVM\bin
+  python -B verify.py C:\path\to\scarlett-recomp C:\path\to\LLVM\bin
 Each of 64 lanes starts at (lane%8,lane/8). Source texel ID = 8*y+x.
 Reference uses signed CPU coordinates and zero for out-of-bounds reads.
 Only the RCAS coordinate/load fragment is exercised; test bindings target D3D11 SM5.

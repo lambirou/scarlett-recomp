@@ -38,7 +38,7 @@ ctest --preset dev --no-tests=error -R '^gpu_cpu_visibility_reference_' -V
 For one adapter and path:
 
 ```powershell
-$env:XBOX2WINDOWS_ADAPTER = '<adapter name or index accepted by the harness>'
+$env:SCARLETT_RECOMP_ADAPTER = '<adapter name or index accepted by the harness>'
 .\out\build\dev\linear_buffer_backing_check.exe hardware copy --reference
 ```
 

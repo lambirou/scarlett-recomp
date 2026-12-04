@@ -34,7 +34,7 @@ from resource_inventory import scene_records
 from shader_census import cache_index
 
 
-SCHEMA = "xbox2windows.report/1"
+SCHEMA = "scarlett-recomp.report/1"
 TOOL = "shader_corpus_report"
 VERSION = 1
 STAGE_ORDER = (

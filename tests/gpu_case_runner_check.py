@@ -50,7 +50,7 @@ if args and args[0] == "--serve":
         print("No D3D12-capable hardware adapter visible")
         sys.exit(77)
     sys.stdout.write(banner)
-    sys.stderr.write("XBOX2WINDOWS_ADAPTER: skipping Other\n")
+    sys.stderr.write("SCARLETT_RECOMP_ADAPTER: skipping Other\n")
     sys.stderr.write("X2WEND -1\n")
     print("X2WCASE -1 0", flush=True)
     for index, line in enumerate(sys.stdin):
@@ -129,10 +129,10 @@ class RunnerChecks(unittest.TestCase):
         third = self.run_case(renderer, '--pass', 'c')
         self.assertEqual((first.returncode, second.returncode, third.returncode), (0, 1, 0))
         self.assertEqual(first.stdout, 'backend=warp debug_layer=enabled\nadapter=Fake\nok a\ndebug_errors=0 debug_warnings=0\n')
-        self.assertEqual(first.stderr, 'XBOX2WINDOWS_ADAPTER: skipping Other\n')
-        self.assertEqual(second.stderr, 'XBOX2WINDOWS_ADAPTER: skipping Other\nstartup_flat_param mismatch b\n')
+        self.assertEqual(first.stderr, 'SCARLETT_RECOMP_ADAPTER: skipping Other\n')
+        self.assertEqual(second.stderr, 'SCARLETT_RECOMP_ADAPTER: skipping Other\nstartup_flat_param mismatch b\n')
         self.assertEqual(third.stdout, 'backend=warp debug_layer=enabled\nadapter=Fake\nok c\ndebug_errors=0 debug_warnings=0\n')  # banner on every case
-        self.assertEqual(third.stderr, 'XBOX2WINDOWS_ADAPTER: skipping Other\n')
+        self.assertEqual(third.stderr, 'SCARLETT_RECOMP_ADAPTER: skipping Other\n')
         self.assertEqual(self.run_case(renderer, '--bogus').returncode, 2)
 
     def test_skip_and_missing_adapter_keep_their_exit_code(self):

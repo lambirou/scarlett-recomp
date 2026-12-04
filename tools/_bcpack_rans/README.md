@@ -14,7 +14,7 @@ text, not only the short source-file notice.
 - `__init__.py` extracts the constants, model and cycle-level entropy decoder
   from upstream `python/bcpack.py`, ending before `decode_symbols`. The module
   description and imports are replaced; the tables import is package-relative.
-  scarlett2windows adds a per-fragment counter and restores at most two omitted
+  scarlett-recomp adds a per-fragment counter and restores at most two omitted
   low zero bytes when a flushed fragment exhausts its physical byte budget.
   The next fragment's header is now accepted only after a flushed fragment
   returns to the rANS home state L; non-home intermediate states are
@@ -40,7 +40,7 @@ The upstream `python_vectors` Rust test reproduces both vector files:
 cargo test --offline --no-default-features python_vectors
 ```
 
-The public scarlett2windows wrapper is `tools/bcpack_symbols.py`. It bounds input and
+The public scarlett-recomp wrapper is `tools/bcpack_symbols.py`. It bounds input and
 output sizes, validates lane widths, checks exact output counts and rejects
 non-zero trailing bytes. The vendor decoder's callback source is retained for
 upstream comparison but is not exposed by the wrapper.

@@ -416,7 +416,7 @@ def check_dispatch(dxc, runner, adapter, control=None):
             if run.returncode == 77:
                 return 77
             diagnostics = [line for line in run.stderr.splitlines()
-                           if not (adapter == 'hardware' and line.startswith('XBOX2WINDOWS_ADAPTER: skipping '))]
+                           if not (adapter == 'hardware' and line.startswith('SCARLETT_RECOMP_ADAPTER: skipping '))]
             if mutation:
                 if run.returncode != 1 or not any('expected=' in line for line in diagnostics):
                     raise AssertionError('control %s: unexpected result (exit %d) %s' % (mutation, run.returncode, run.stderr))

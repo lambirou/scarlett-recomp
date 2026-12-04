@@ -2,7 +2,7 @@
 
 tools/gdk_exports.py reads captured dumpbin /exports text or a PE DLL and writes
 an inventory with module, file, SHA-256, export name, ordinal and RVA.
-tools/gdk_shim_coverage.py compares that inventory with the scarlett2windows .def
+tools/gdk_shim_coverage.py compares that inventory with the scarlett-recomp .def
 files and writes a JSON matrix plus a Markdown table.
 
 The SHA-256 identifies the captured .txt when parse-dumpbin is used, and the

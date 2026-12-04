@@ -20,7 +20,7 @@ if (-not $NoShaders) {
     if (-not $rows.Count) { throw 'The shader case manifest is empty.' }
 }
 $windows = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
-$threadUrl = 'https://github.com/lambirou/scarlett2windows/issues'
+$threadUrl = 'https://github.com/lambirou/scarlett-recomp/issues'
 
 function Get-GpuField {
     param(
@@ -50,7 +50,7 @@ foreach ($test in 'dual-uav', 'texture-mips', 'bvh-waves', 'bvh-wave64', 'bvh-di
     $process.StartInfo.RedirectStandardOutput = $true
     $process.StartInfo.RedirectStandardError = $true
     try {
-        if ($AdapterFilter -and $Backend -eq 'hardware') { $process.StartInfo.EnvironmentVariables['XBOX2WINDOWS_ADAPTER'] = $AdapterFilter }
+        if ($AdapterFilter -and $Backend -eq 'hardware') { $process.StartInfo.EnvironmentVariables['SCARLETT_RECOMP_ADAPTER'] = $AdapterFilter }
         [void]$process.Start()
         $stdout = $process.StandardOutput.ReadToEndAsync()
         $stderr = $process.StandardError.ReadToEndAsync()
@@ -93,7 +93,7 @@ function Invoke-ShaderCase {
     $process.StartInfo.RedirectStandardOutput = $true
     $process.StartInfo.RedirectStandardError = $true
     try {
-        if ($AdapterFilter -and $Backend -eq 'hardware') { $process.StartInfo.EnvironmentVariables['XBOX2WINDOWS_ADAPTER'] = $AdapterFilter }
+        if ($AdapterFilter -and $Backend -eq 'hardware') { $process.StartInfo.EnvironmentVariables['SCARLETT_RECOMP_ADAPTER'] = $AdapterFilter }
         [void]$process.Start()
         $stdout = $process.StandardOutput.ReadToEndAsync()
         $stderr = $process.StandardError.ReadToEndAsync()
@@ -104,7 +104,7 @@ function Invoke-ShaderCase {
         }
         $code = $process.ExitCode
         # Adapter enumeration notices are not diagnostics of the case.
-        $lines = @(($stderr.Result -split "`r?`n") | Where-Object { $_ -and -not $_.StartsWith('XBOX2WINDOWS_ADAPTER: skipping ') })
+        $lines = @(($stderr.Result -split "`r?`n") | Where-Object { $_ -and -not $_.StartsWith('SCARLETT_RECOMP_ADAPTER: skipping ') })
     } catch {
         return [pscustomobject]@{ Status = 'FAIL'; Note = $_.Exception.Message }
     } finally {
@@ -154,7 +154,7 @@ $laneRange = Get-GpuField $blocks '(?m)^native_lane_range=(\S+)'
 $viewHeapLimit = Get-GpuField $blocks '(?m)^max_view_descriptor_heap_size=([0-9]+)\r?$'
 
 $report = [System.Collections.Generic.List[string]]::new()
-$report.Add('## scarlett2windows GPU report')
+$report.Add('## scarlett-recomp GPU report')
 $report.Add('')
 $report.Add("Source commit: $revision")
 $report.Add("Windows build: $($windows.CurrentBuildNumber).$($windows.UBR)")

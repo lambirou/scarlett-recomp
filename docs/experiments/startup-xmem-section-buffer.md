@@ -15,7 +15,7 @@ header itself is unchanged by this change; only tests are added.
 
 [`tests/startup_xmem_section_buffer_check.cpp`](../../tests/startup_xmem_section_buffer_check.cpp)
 takes `<warp|hardware> <xmem.dll> [<case>]` (hardware honoring
-`XBOX2WINDOWS_ADAPTER` and exiting 77 when no hardware adapter is
+`SCARLETT_RECOMP_ADAPTER` and exiting 77 when no hardware adapter is
 available; WARP never skips; a device without existing-heaps support
 also exits 77). It never links the shim: the DLL path is passed
 cleanly as argv[2] and loaded with `LoadLibraryW`, so the

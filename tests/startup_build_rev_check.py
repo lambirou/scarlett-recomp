@@ -30,8 +30,8 @@ OLD_NS = 10**18  # 2001-09-09: a fixed mtime that no write by the generator can 
 
 # Format strings that print the revision (d3d12_present.inl, d3d12_xs_device.cpp).
 TITLE_FORMATS = {
-    "output-window title": "scarlett2windows %ls - output",
-    "frame title": "scarlett2windows %ls - frame %ld, %.1f fps, %ld translated draws "
+    "output-window title": "scarlett-recomp %ls - output",
+    "frame title": "scarlett-recomp %ls - frame %ld, %.1f fps, %ld translated draws "
                    "(title bar is diagnostics, picture is game output)",
 }
 LOG_FORMAT = "x2w-d3d12 D3D12XboxCreateDevice adapter=%p params=[%s] riid=%s -> 0x%08lx build=%s"

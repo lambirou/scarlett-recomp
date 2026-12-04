@@ -7,9 +7,9 @@ import sys
 
 def check(args, env, allow_missing_factory=False, *, exit_code=4, output="stderr"):
     missing = "x2w-no-such-hardware-adapter"
-    for selector, message in (("x" * 128, "XBOX2WINDOWS_ADAPTER is longer than 127 characters"),
-                              (missing, f"No D3D12 hardware adapter matches XBOX2WINDOWS_ADAPTER={missing}")):
-        run = subprocess.run(args, env=dict(env, XBOX2WINDOWS_ADAPTER=selector), capture_output=True, text=True)
+    for selector, message in (("x" * 128, "SCARLETT_RECOMP_ADAPTER is longer than 127 characters"),
+                              (missing, f"No D3D12 hardware adapter matches SCARLETT_RECOMP_ADAPTER={missing}")):
+        run = subprocess.run(args, env=dict(env, SCARLETT_RECOMP_ADAPTER=selector), capture_output=True, text=True)
         if allow_missing_factory and selector == missing and run.returncode == 77:
             return 77
         if run.returncode != exit_code or message not in getattr(run, output):

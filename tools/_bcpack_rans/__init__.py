@@ -5,7 +5,7 @@
 # If you copy, vendor or port this file, keep this header and credit bcpack-rs in your README.
 """MDU entropy layer extracted from bcpack-rs; see README.md for provenance.
 
-scarlett2windows modification: bounded virtual-zero restoration on fragment flush.
+scarlett-recomp modification: bounded virtual-zero restoration on fragment flush.
 """
 from .bcpack_tables import BASE_TABLE, FREQ_TABLE, RF_TABLE, RN_TABLE, RS_TABLE
 

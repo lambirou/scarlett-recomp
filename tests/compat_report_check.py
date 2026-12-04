@@ -171,9 +171,9 @@ def check_policy():
     assert classify("XMem.DLL")[0] == "hle"
     assert classify("d3d12_xs.dll")[0] == "hle"
     assert classify("xgameruntime.dll") == (
-        "stub", "GDK runtime module; no implemented scarlett2windows provider in this tree")
+        "stub", "GDK runtime module; no implemented scarlett-recomp provider in this tree")
     assert classify("xg_xs.dll") == (
-        "stub", "GDK console GPU module; no scarlett2windows shim in this tree")
+        "stub", "GDK console GPU module; no scarlett-recomp shim in this tree")
     assert classify("xaudio2_8.dll") == ("windows", "Windows system DLL")
     assert classify("xaudio2_9.dll") == ("windows", "Windows system DLL")
     for module in ("winhttp.dll", "mfplat.dll", "mfreadwrite.dll", "gameinput.dll", "GameInput.dll"):
@@ -198,7 +198,7 @@ def check_positive():
         assert first.returncode == 0, first.stderr
 
         report = json.loads(json1.read_text(encoding="utf-8"))
-        assert report["schema"] == "xbox2windows.report/1"
+        assert report["schema"] == "scarlett-recomp.report/1"
         assert set(report) == {"schema", "generated_by", "inputs", "sections", "attachments"}
         assert set(report["sections"]) == {"import_routing"}
         assert report["generated_by"] == {"tool": "compat_report", "version": 2}

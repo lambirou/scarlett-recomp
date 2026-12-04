@@ -537,7 +537,7 @@ bool bracket(const char* what, std::uint64_t size, Create create)
     return ok;
 }
 
-// Returns 0 on pass, 1 on failure (including an unmatched XBOX2WINDOWS_ADAPTER), 77 (skip)
+// Returns 0 on pass, 1 on failure (including an unmatched SCARLETT_RECOMP_ADAPTER), 77 (skip)
 // without the adapter or a D3D12 device.
 int working_set_gpu_checks(bool warp)
 {

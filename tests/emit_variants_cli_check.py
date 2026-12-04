@@ -47,7 +47,7 @@ def emit(
 '''
 
 IMPORT_ERROR_FIXTURE = '''\
-import nonexistent_xbox2windows_module_xyz
+import nonexistent_scarlett_recomp_module_xyz
 
 def emit(image, output, control):
     pass
@@ -293,7 +293,7 @@ class EmitVariantsCliNegativeAndMutationTests(unittest.TestCase):
                 ("no_emit.py", NO_EMIT_FIXTURE, "does not define callable emit"),
                 ("non_callable_emit.py", NON_CALLABLE_EMIT_FIXTURE, "does not define callable emit"),
                 ("syntax_err.py", SYNTAX_ERROR_FIXTURE, "syntax_err.py"),
-                ("import_err.py", IMPORT_ERROR_FIXTURE, "nonexistent_xbox2windows_module_xyz"),
+                ("import_err.py", IMPORT_ERROR_FIXTURE, "nonexistent_scarlett_recomp_module_xyz"),
             ]
             for name, content, frag in cases:
                 with self.subTest(script=name):

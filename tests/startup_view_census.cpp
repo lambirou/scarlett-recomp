@@ -53,7 +53,7 @@ ComPtr<IDXGIAdapter1> pick_adapter(IDXGIFactory4* factory, bool warp)
         return adapter;
     }
     wchar_t name[128]{};
-    GetEnvironmentVariableW(L"XBOX2WINDOWS_ADAPTER", name, static_cast<DWORD>(std::size(name)));
+    GetEnvironmentVariableW(L"SCARLETT_RECOMP_ADAPTER", name, static_cast<DWORD>(std::size(name)));
     for (UINT i = 0; factory->EnumAdapters1(i, &adapter) == S_OK; ++i, adapter.Reset()) {
         DXGI_ADAPTER_DESC1 desc{};
         if (SUCCEEDED(adapter->GetDesc1(&desc)) && !(desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) &&

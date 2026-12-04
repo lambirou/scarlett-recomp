@@ -35,7 +35,7 @@ hardware), plus Compute replay where SM 6.6 wave32 is supported.
 Run from an x64 Visual Studio Developer PowerShell with DXC and Python configured.
 
 ```powershell
-$env:XBOX2WINDOWS_ADAPTER = 'RTX 4070'
+$env:SCARLETT_RECOMP_ADAPTER = 'RTX 4070'
 cmake --preset dev
 cmake --build --preset dev --target compile_dxil native_store_replay offscreen_check
 ctest --preset dev --no-tests=error -j 1 -R '^native_packed_f16_' -V

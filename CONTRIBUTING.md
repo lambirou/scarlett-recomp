@@ -1,4 +1,4 @@
-# Contributing to scarlett2windows
+# Contributing to scarlett-recomp
 
 You can contribute a hardware result, a source-built failing case, a documentation fix or a patch from an x64 Windows PC. The shared regression suite runs with public tools and fixtures built from this repository.
 
@@ -14,7 +14,7 @@ Keep public project wording title-neutral. Refer to the platform, component or f
 
 Use the [standalone GPU check](tools/gpu-check/README.md) and attach the generated Markdown to an issue in this repository.
 
-For build failures, open a [build bug report](https://github.com/lambirou/scarlett2windows/issues/new?template=bug_report.yml) with the commit, toolchain, first failing command and diagnostic.
+For build failures, open a [build bug report](https://github.com/lambirou/scarlett-recomp/issues/new?template=bug_report.yml) with the commit, toolchain, first failing command and diagnostic.
 
 Start with the [first build](README.md#first-build). Create the Python environment before configuring to include the script-path host and Python-driven script, texture, shader and PE checks. List the tests registered in your environment with `ctest --preset dev -N`, then run the closest group from the [experiment table](README.md#choose-an-experiment). Use `--no-tests=error` when checking a new filter so an empty selection fails. Run GPU tests serially when verifying results on a local adapter or WARP. Parallel runs compete for the same adapter or host resources and can time out; rerun such a test by itself. Pure-Python checks can run in parallel.
 

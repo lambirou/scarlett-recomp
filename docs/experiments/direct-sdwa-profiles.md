@@ -83,7 +83,7 @@ ctest --preset dev --no-tests=error -R '^native_sdwa_profiles_(ir|dxil|hardware)
 ## Windows verification
 
 Verified on commit `9541306f` with adapter NVIDIA GeForce RTX 4050 Laptop GPU
-(`10de:28e1`), driver `32.0.15.9186` (`XBOX2WINDOWS_ADAPTER=NVIDIA`):
+(`10de:28e1`), driver `32.0.15.9186` (`SCARLETT_RECOMP_ADAPTER=NVIDIA`):
 
 - `native_sdwa_profiles_(ir|dxil|hardware)`: 3/3 passed (`dev` 4.18s,
   `release` 2.55s).

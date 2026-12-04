@@ -70,7 +70,7 @@ bool contains_ignoring_case(const wchar_t* text, const wchar_t* part)
 }
 
 // Same selection convention as the other D3D12 fixtures: WARP on request, otherwise the first
-// non-software adapter in high-performance order. XBOX2WINDOWS_ADAPTER filters by description.
+// non-software adapter in high-performance order. SCARLETT_RECOMP_ADAPTER filters by description.
 int select_adapter(bool warp, AdapterChoice& choice)
 {
     HRESULT hr = CreateDXGIFactory2(0, IID_PPV_ARGS(&choice.factory));
@@ -94,9 +94,9 @@ int select_adapter(bool warp, AdapterChoice& choice)
     }
 
     wchar_t wanted[128]{};
-    const DWORD filter = GetEnvironmentVariableW(L"XBOX2WINDOWS_ADAPTER", wanted, 128);
+    const DWORD filter = GetEnvironmentVariableW(L"SCARLETT_RECOMP_ADAPTER", wanted, 128);
     if (filter >= 128) {
-        std::fputs("XBOX2WINDOWS_ADAPTER is longer than 127 characters\n", stderr);
+        std::fputs("SCARLETT_RECOMP_ADAPTER is longer than 127 characters\n", stderr);
         return 1;
     }
     for (UINT index = 0;; ++index) {
@@ -104,7 +104,7 @@ int select_adapter(bool warp, AdapterChoice& choice)
             index, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(choice.adapter.ReleaseAndGetAddressOf()));
         if (hr == DXGI_ERROR_NOT_FOUND) {
             if (filter) {
-                std::fprintf(stderr, "No D3D12 hardware adapter matches XBOX2WINDOWS_ADAPTER=%ls\n", wanted);
+                std::fprintf(stderr, "No D3D12 hardware adapter matches SCARLETT_RECOMP_ADAPTER=%ls\n", wanted);
                 return 1;
             }
             std::fputs("No physical D3D12 adapter available\n", stderr);
@@ -122,7 +122,7 @@ int select_adapter(bool warp, AdapterChoice& choice)
         }
         if (choice.desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) continue;
         if (filter && !contains_ignoring_case(choice.desc.Description, wanted)) {
-            std::fprintf(stderr, "XBOX2WINDOWS_ADAPTER: skipping %ls\n", choice.desc.Description);
+            std::fprintf(stderr, "SCARLETT_RECOMP_ADAPTER: skipping %ls\n", choice.desc.Description);
             continue;
         }
         return 0;

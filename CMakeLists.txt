@@ -4,7 +4,7 @@ if(NOT CMAKE_HOST_WIN32)
     message(FATAL_ERROR "scarlett-recomp supports only x64 Windows hosts.")
 endif()
 
-project(scarlett2windows LANGUAGES CXX)
+project(scarlett-recomp LANGUAGES CXX)
 
 if(NOT WIN32)
     message(FATAL_ERROR "scarlett-recomp targets only Windows; cross-target configuration is unsupported.")
@@ -3221,11 +3221,11 @@ foreach(layout IN ITEMS root tables)
     endforeach()
     set_tests_properties(compute_${layout}_hardware PROPERTIES SKIP_RETURN_CODE 77)
 endforeach()
-# XBOX2WINDOWS_ADAPTER selects a hardware adapter by part of its name. A name no adapter has must fail.
+# SCARLETT_RECOMP_ADAPTER selects a hardware adapter by part of its name. A name no adapter has must fail.
 add_test(NAME adapter_selection_unmatched COMMAND offscreen_check hardware --dual-uav)
 set_tests_properties(adapter_selection_unmatched PROPERTIES TIMEOUT 45
-    ENVIRONMENT "XBOX2WINDOWS_ADAPTER=no adapter has this name"
-    PASS_REGULAR_EXPRESSION "No D3D12 hardware adapter matches XBOX2WINDOWS_ADAPTER=no adapter has this name")
+    ENVIRONMENT "SCARLETT_RECOMP_ADAPTER=no adapter has this name"
+    PASS_REGULAR_EXPRESSION "No D3D12 hardware adapter matches SCARLETT_RECOMP_ADAPTER=no adapter has this name")
 add_executable(pso_root_check tests/pso_root_check.cpp)
 target_compile_features(pso_root_check PRIVATE cxx_std_17)
 target_include_directories(pso_root_check PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
@@ -3502,15 +3502,15 @@ set(_addrlib_default "${CMAKE_CURRENT_SOURCE_DIR}/out/deps/mesa/src/amd/addrlib"
 if(NOT EXISTS "${_addrlib_default}/inc/addrinterface.h")
     set(_addrlib_default "")
 endif()
-set(XBOX2WINDOWS_ADDRLIB_DIR "${_addrlib_default}" CACHE PATH
+set(SCARLETT_RECOMP_ADDRLIB_DIR "${_addrlib_default}" CACHE PATH
     "AMD addrlib source (Mesa src/amd/addrlib, see tools/fetch_addrlib.py); empty skips xg_swizzle_select")
 add_executable(xg_swizzle_select_check tests/xg_swizzle_select_check.cpp)
 target_compile_features(xg_swizzle_select_check PRIVATE cxx_std_17)
-if(XBOX2WINDOWS_ADDRLIB_DIR)
-    if(NOT EXISTS "${XBOX2WINDOWS_ADDRLIB_DIR}/inc/addrinterface.h")
-        message(FATAL_ERROR "XBOX2WINDOWS_ADDRLIB_DIR=${XBOX2WINDOWS_ADDRLIB_DIR} has no inc/addrinterface.h")
+if(SCARLETT_RECOMP_ADDRLIB_DIR)
+    if(NOT EXISTS "${SCARLETT_RECOMP_ADDRLIB_DIR}/inc/addrinterface.h")
+        message(FATAL_ERROR "SCARLETT_RECOMP_ADDRLIB_DIR=${SCARLETT_RECOMP_ADDRLIB_DIR} has no inc/addrinterface.h")
     endif()
-    set(_a "${XBOX2WINDOWS_ADDRLIB_DIR}")
+    set(_a "${SCARLETT_RECOMP_ADDRLIB_DIR}")
     add_library(xbw_addrlib STATIC EXCLUDE_FROM_ALL
         "${_a}/src/addrinterface.cpp" "${_a}/src/core/addrelemlib.cpp" "${_a}/src/core/addrlib.cpp"
         "${_a}/src/core/addrlib1.cpp" "${_a}/src/core/addrlib2.cpp" "${_a}/src/core/addrlib3.cpp"
@@ -3523,8 +3523,8 @@ if(XBOX2WINDOWS_ADDRLIB_DIR)
     target_compile_definitions(xbw_addrlib PUBLIC ADDR_FASTCALL= PRIVATE LITTLEENDIAN_CPU DEBUG=0)
     target_compile_options(xbw_addrlib PRIVATE /w)
     target_link_libraries(xg_swizzle_select_check PRIVATE xbw_addrlib)
-    target_compile_definitions(xg_swizzle_select_check PRIVATE XBOX2WINDOWS_HAVE_ADDRLIB)
-    message(STATUS "xg_swizzle_select: addrlib from ${XBOX2WINDOWS_ADDRLIB_DIR}")
+    target_compile_definitions(xg_swizzle_select_check PRIVATE SCARLETT_RECOMP_HAVE_ADDRLIB)
+    message(STATUS "xg_swizzle_select: addrlib from ${SCARLETT_RECOMP_ADDRLIB_DIR}")
 else()
     message(STATUS "xg_swizzle_select: addrlib not configured, the test will skip (77)")
 endif()
@@ -3541,9 +3541,9 @@ endif()
 add_executable(startup_small_texture_4k_check tests/startup_small_texture_4k_check.cpp)
 target_compile_features(startup_small_texture_4k_check PRIVATE cxx_std_17)
 target_include_directories(startup_small_texture_4k_check PRIVATE src)
-if(XBOX2WINDOWS_ADDRLIB_DIR)
+if(SCARLETT_RECOMP_ADDRLIB_DIR)
     target_link_libraries(startup_small_texture_4k_check PRIVATE xbw_addrlib)
-    target_compile_definitions(startup_small_texture_4k_check PRIVATE XBOX2WINDOWS_HAVE_ADDRLIB)
+    target_compile_definitions(startup_small_texture_4k_check PRIVATE SCARLETT_RECOMP_HAVE_ADDRLIB)
 endif()
 add_test(NAME startup_small_texture_4k COMMAND startup_small_texture_4k_check)
 add_test(NAME startup_small_texture_4k_whole_width_tail_control COMMAND startup_small_texture_4k_check --mutate whole-width-tail)

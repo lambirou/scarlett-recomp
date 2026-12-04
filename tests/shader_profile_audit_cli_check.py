@@ -70,7 +70,7 @@ class ShaderProfileAuditCliPositiveTests(unittest.TestCase):
 
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
-            archive = root / "shaders.rpf"
+            archive = root / "sample.rpf"
             archive.write_bytes(archive_bytes)
             source_dir = root / "nested" / "hlsl_out"
             self.assertFalse(source_dir.exists())
@@ -286,7 +286,7 @@ class ShaderProfileAuditCliNegativeAndMutationTests(unittest.TestCase):
         archive_bytes, _ = _synthetic_archive()
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
-            archive = root / "shaders.rpf"
+            archive = root / "sample.rpf"
             archive.write_bytes(archive_bytes)
             source_dir = root / "atomic_fail"
             replace_calls = []
@@ -320,7 +320,7 @@ class ShaderProfileAuditCliNegativeAndMutationTests(unittest.TestCase):
         archive_bytes, _ = _synthetic_archive()
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
-            archive = root / "shaders.rpf"
+            archive = root / "sample.rpf"
             archive.write_bytes(archive_bytes)
 
             for exc_obj, fragment in (

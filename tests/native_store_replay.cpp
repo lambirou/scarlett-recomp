@@ -81,7 +81,7 @@ int wmain(int argc, wchar_t **argv) {
             if (device_hr == DXGI_ERROR_UNSUPPORTED) return 77;
             check(device_hr, "device");
         } else {
-            if (GetEnvironmentVariableW(L"XBOX2WINDOWS_ADAPTER", nullptr, 0)) {
+            if (GetEnvironmentVariableW(L"SCARLETT_RECOMP_ADAPTER", nullptr, 0)) {
                 bool unmatched = false;
                 device = create_device(false, unmatched, [](IUnknown* adapter, REFIID iid, void** result) {
                     return D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_12_0, iid, result);

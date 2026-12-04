@@ -171,11 +171,11 @@ def main(argv=None) -> int:
         if hasattr(sys.stdout, "reconfigure"):
             sys.stdout.reconfigure(encoding="utf-8", errors="replace")
         viewer = _LogViewer(args.package)
-        os.system("title scarlett2windows debug log - " + os.path.basename(os.path.abspath(args.rundir)))
+        os.system("title scarlett-recomp debug log - " + os.path.basename(os.path.abspath(args.rundir)))
         sources = {"events.txt": viewer.on_event, "files.txt": viewer.on_file, "trap.log": viewer.on_shim}
         positions = {name: 0 for name in sources}
         partial = {name: b"" for name in sources}  # bytes: a character can be split between two reads
-        print("scarlett2windows local startup experiment: live log of " + os.path.abspath(args.rundir))
+        print("scarlett-recomp local startup experiment: live log of " + os.path.abspath(args.rundir))
         print("Columns: time since this window opened, category, detail. Network refusals are shown when observed.")
         print("-" * 110, flush=True)
         finished = os.path.join(args.rundir, "finished.txt")
