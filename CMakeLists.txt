@@ -1,10 +1,14 @@
 cmake_minimum_required(VERSION 3.21)
 
-if(NOT WIN32)
+if(NOT CMAKE_HOST_WIN32)
     message(FATAL_ERROR "scarlett-recomp supports only x64 Windows hosts.")
 endif()
 
 project(scarlett2windows LANGUAGES CXX)
+
+if(NOT WIN32)
+    message(FATAL_ERROR "scarlett-recomp targets only Windows; cross-target configuration is unsupported.")
+endif()
 
 enable_testing()
 
