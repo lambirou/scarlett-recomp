@@ -63,7 +63,7 @@ lanes, so the wave32 Compute replay used the RTX 4070.
   document the operand fields. The LLVM release is `3623fe661ae35c6c80ac221f14d85be76aa870f1`, Apache-2.0 WITH LLVM-exception.
 - [Boldo and Melquiond, *Emulation of a FMA and Correctly Rounded Sums*](https://guillaume.melquiond.fr/doc/08-tc.pdf)
   explains rounding to odd and the subsequent nearest-even conversion.
-- [shadPS4 #4354](https://github.com/shadps4-emu/shadPS4/pull/4354) demonstrates
+-  demonstrates
   the corresponding translation scope. Observed 2026-11-27 at
   `34b35b526e3bfbb8a6f22c11035cb051174ac6f1`, GPL-2.0. The code and
   fixtures in this repository were developed independently.

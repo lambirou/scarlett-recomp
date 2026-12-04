@@ -20,7 +20,7 @@ The entropy decoder and existing BC3/4/5/7 code retain their bcpack-rs and
 silicon-rans notices in [THIRD_PARTY_NOTICES.md](../../tools/_bcpack_rans/THIRD_PARTY_NOTICES.md).
 The new BC1/2/6H routines are original C++ reconstruction code. Research used
 the installed GDK interface, local implementation inspection, and comparisons
-with public bcpack-rs and VIctory implementations. This is not a claim of a
+with public bcpack-rs and independent implementations. This is not a claim of a
 strict clean-room process. No GPL implementation or binary table blob was
 copied into these files.
 

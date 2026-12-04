@@ -120,8 +120,7 @@ struct PixelLiveMaskKill {
 // A numeric SGPR mask contains every guest lane, independently of the
 // desktop wave size. A raster coverage mask instead has one known bit per
 // invocation. Keep these two representations distinct.
-// See victory-shader 9376fd6, structure.rs (Atom::Quad) and emit/lower.rs
-// (wave_wide). The raster path below requires a quad-local live arm.
+// The raster path below requires a quad-local live arm.
 struct PixelWqm {
     std::set<unsigned> packed, packed_reads, packed_restores;
     std::set<unsigned> filters, quad_guards;

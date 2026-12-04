@@ -740,7 +740,7 @@ static void clear_vector_spills(const Inst &i, State &s) {
     }
 }
 // FSSM root descriptors carry a guest address in two SGPRs. Preserve the
-// identity of each half through scalar moves and CFG joins (Victory resource.rs).
+// identity of each half through scalar moves and CFG joins.
 // resource_class 0 is a root CBV or SRV. resource_class 1 is a root UAV. Both halves carry it so a
 // copied pair still matches.
 void bind_root_address(State &state, const ShaderRootInput &input, unsigned limit, unsigned resource_class = 0) {
@@ -2772,7 +2772,7 @@ uint fpClass(uint v){
 }
 
 // Native FSSM UsedResource and RootParam use dword table offsets and an
-// explicit user SGPR. See victory-shader native.rs and victory-gpu draw.rs.
+// explicit user SGPR, matching the native FSSM stage layout.
 bool x2w::apply_reflected_table_use(ComputeViewBinding &binding, const GuestShaderStage &stage,
                                     std::optional<unsigned> packed_sgpr) {
     if (binding.array_count != 1 || binding.kind == ComputeViewKind::heap_stride_srv ||
@@ -2920,7 +2920,7 @@ x2w::DirectGraphicsPair x2w::translate_graphics_pair(std::string_view a,std::str
 static bool raw_center_inputs(unsigned enable_mask) {
     // SPI_PS_INPUT_ADDR allocates the enabled X/Y/Z/W components after
     // the center I/J pair. The packed screen coordinate is a later VGPR.
-    // victory-shader 9376fd6 io.rs::PS_VGPRS uses the same allocation.
+    // the GFX10 PS_VGPRS allocation follows the same order.
     constexpr unsigned position_inputs = (0xfu << 8) | (1u << 15);
     return (enable_mask & ~position_inputs) == 2;
 }

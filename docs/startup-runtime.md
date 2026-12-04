@@ -13,8 +13,7 @@ whose titles start with `startup-runtime:`.
 Device slot 55 accepts up to 64 fixed-size derived pipeline patches. The translated graphics
 path reads the blend descriptor from part 2 of a 332-byte patch. Within one derivation the last
 blend patch wins. A further derivation inherits that state until it supplies another blend patch.
-Other patch parts are outside this blend implementation. The record layout can also be compared
-with [XCL's implementation at 64b3f35](https://github.com/ivall/xcl/blob/64b3f35599bb7102f55d640e1a791e7d6dd3b175/crates/xcl/src/hle/d3d12x/device_x.rs#L501-L515).
+Other patch parts are outside this blend implementation.
 
 Run `ctest --preset dev --no-tests=error -R "^startup_stream_draw_(hardware|warp)$" -V` after
 building `startup_stream_consumer`. The source-built shader writes to half of an 8×4 target.
@@ -37,8 +36,7 @@ Render-mode slot 26 forwards unflagged UAV barriers on an open direct or compute
 resource orders UAV accesses across resources. A named resource must be a wrapper around a local
 desktop resource with UAV access. Transition and aliasing records are skipped because desktop
 resource states and heap aliases are managed by the shim. The slot returns zero console actions.
-The console slot and record layout are also documented by the
-[ztrx command-list implementation](https://github.com/Zettrox/ztrx/blob/90b529f878a470fec9bf07b7be316bc769a12232/crates/victory-gpu/src/list.rs).
+The source-built fixture checks the slot's desktop behavior and record layout.
 
 Build `startup_present_producer` and run
 `ctest --preset release --no-tests=error -R '^startup_list_uav_barriers_(warp|hardware)$' -V`.
@@ -941,7 +939,7 @@ movie-player module name is not hooked by default, that each of its 7 export cal
 `--trace-calls 1`, and that `--trace-calls 1` with file tracing off counts nothing and says why.
 
 **Window pictures.** At the end of a run that is still going, `debug_launch.py` saves the client area of the
-title's window as `window.png`. `--capture-every <seconds>` (`run.ps1 -CaptureEvery`, `run.sh --capture-every`)
+title's window as `window.png`. `--capture-every <seconds>` (`run.ps1 -CaptureEvery`)
 also saves it every N seconds (N is at least 1; 0, the default, is off) as `window_<sss>s.png`, with the seconds
 since the process started, so a run that passes several screens leaves one picture per screen. A frame whose
 pixels equal the previous frame is not saved, at most 120 files are written (later changes are counted, not
@@ -1007,7 +1005,7 @@ instead of a hand-picked set of switches. It takes three choices and the package
 |---|---|---|
 | `--console` | `x` (Series X), `s` (Series S) | required |
 | `--gpu` | `nvidia`, `amd` | required |
-| `--os` | `win11`, `win10`, `linux` | this host |
+| `--os` | `win11`, `win10` | this Windows host |
 
 The settings file has a `base` layer and one layer per choice. They apply in the order base, OS,
 console, GPU. A later layer overrides an earlier one, and an `env` value of `null` unsets it, also when
@@ -1020,7 +1018,7 @@ The launcher:
 
 - reads the executable's path from the package's `MicrosoftGame.config`;
 - stages the PE files of that executable's folder in `<run>/stage`, hard-linked where the volume
-  allows and copied otherwise. `run.ps1` and `run.sh` copy the stand-ins next to the executable, so
+  allows and copied otherwise. `run.ps1` copies the stand-ins next to the executable, so
   the package folder itself is never written. A package file named like a stand-in (`xg_xs.dll`,
   `GameInput.dll`, ...) is always copied: `Copy-Item -Force` and `cp -f` rewrite an existing file in
   place, so through a hard link they would write into the package;
@@ -1036,20 +1034,20 @@ The launcher:
   same 420 s input it raised translated draws from 162,303 to 1,142,089;
 - hides the title's own window (`X2W_HIDE_TITLE_WINDOW=1`, see [Output window and fallback diagnostics](#output-window-and-fallback-diagnostics))
   once presents reach the output window, so only the output window stays on screen;
-- starts `run.ps1`, or `run.sh` on Linux, then prints `tools/startup/triage_run.py` for the run's logs.
+- starts `run.ps1`, then prints `tools/startup/triage_run.py` for the run's logs.
 
 Runs go to `out/startup/runs/<time>-<console>-<os>-<gpu>/`, which holds `log/`, `stage/`, `storage/`
-and `settings.json`: the merged settings, the exact command, and under `inherited_env` the `X2W_*` and
-`WINE*` values from the caller's shell that reach the run (`X2W_WIN_PYTHON`, `X2W_FXC` and
-`X2W_HOST_PYTHON` for `run.sh`, for example); `--print` lists them too. Input comes from the keyboard and
+and `settings.json`: the merged settings, the exact command, and under `inherited_env` the `X2W_*`
+values from the caller's shell that reach the run (`X2W_WIN_PYTHON` and `X2W_FXC`, for example);
+`--print` lists them too. Input comes from the keyboard and
 XInput pad 0 while the output window has focus; `input_script` in the settings file (or
 [Input script](#input-script)) replays a fixed sequence instead. No AMD or NVIDIA entry
 changes a switch today: no stand-in branches on the vendor, and no reported AMD run needed a
 different one. The two entries are there so that a measured difference has a place to go: name the
 switch in that entry's `why`, because `tests/startup_run_preset_check.py` refuses a GPU difference
 whose switch the `why` of the layer that sets it does not name.
-`tests/startup_run_preset_check.py` checks every choice against the switches that `run.ps1` and
-`run.sh` define, and checks staging on a synthetic package. It also checks refusals: a misspelt
+`tests/startup_run_preset_check.py` checks every choice against the switches that `run.ps1`
+defines, and checks staging on a synthetic package. It also checks refusals: a misspelt
 switch, an unknown key, a non-string value, an unknown choice, and a package without an executable.
 
 ### Package on another volume
@@ -1153,8 +1151,7 @@ compatible guest containers from `.dxbc` to `.cdxil`, the only extension the ind
 The corpus and seeded cache contain copies of your own shader data and must stay local without
 ever being committed, attached, or uploaded. See [CONTRIBUTING.md](../CONTRIBUTING.md).
 
-With `-Render`, pass `-InterfaceCorpus 'D:\reviewed-interfaces'` to `run.ps1`. Under Wine, pass
-`--render --interface-corpus /path/to/reviewed-interfaces` to `run.sh`. Both launchers index
+With `-Render`, pass `-InterfaceCorpus 'D:\reviewed-interfaces'` to `run.ps1`. The launcher indexes
 the corpus into the selected shader cache after any fresh-cache rotation and before the
 watcher or debugger starts. An install failure stops the run. The shared preset can also
 install the corpus in native shader mode.
@@ -1522,15 +1519,6 @@ the process could not be created, 0 when the debugger finished its report, whate
 did. Check with `python3 -B tests/startup_run_ps1_check.py` (ctest `startup_run_ps1`): on Windows it
 runs the script on a stub debugger under Windows PowerShell and `pwsh`, elsewhere it checks the
 script text only.
-`tools/startup/run.sh` is the Linux counterpart ([Launch environment](wine.md#launch-environment)).
-`python3 -B tests/startup_run_sh_check.py` (ctest `startup_run_sh`, a skip on Windows) runs it under bash
-with a stub Wine, debugger and watcher. It checks the exit code, the debugger's arguments and environment,
-and that the watcher and its child run during the debugger call and are gone after the script exits. The
-watcher stub ignores SIGTERM, so the SIGKILL fallback is exercised. After a Ctrl-C, run.sh ends by
-SIGINT; a TERM sent to run.sh alone waits for the debugger and ends by SIGTERM. Mutated copies of the
-script must fail. run.sh and its check need bash 4.4 or newer, GNU `realpath` and `setsid`, so they run
-on Linux, not on a stock macOS.
-
 `tools/startup/live_view.py` follows a run in a second console. `X2W_TRAP_DUMP="exe+RVA:len,reg+off:len"`
 adds memory dumps to the stop report.
 
@@ -1726,7 +1714,7 @@ robocopy out\startup\shader_cache_rekeyed out\startup\shader_cache /XC /XN /XO
 
 1. The re-key step reads the old cache and writes only request files (`req_*`). A file already in the new directory is left as it is, so a second run writes nothing. It reads every request before it writes. If a part is missing or unreadable, or an RTV variant is malformed or names a base that is not in the cache, it prints how many, writes nothing and exits with 1. A slot 57 request requires `.ps57`, `.root` and the `.m57` ready marker. The `.ps57` file is empty when there is no pixel stage. Slot 86 mesh requests are only counted. `X2W_TRANSLATE_JOBS` sets the number of hashing processes.
 2. `--pending` translates the re-keyed requests offline, as it does for a running title's cache.
-3. The `robocopy` switches skip every file that already exists in the cache, so results the runtime or a later pass wrote are kept. A `robocopy` exit code below 8 means success: 1 is set when files were copied, and 2 is set because the cache holds files that the new directory does not. A code of 8 or more is a failure. On Linux, run the same steps with `./out/pe-env/bin/python` and merge with `cp -rn out/startup/shader_cache_rekeyed/. out/startup/shader_cache/`, which also keeps existing files.
+3. The `robocopy` switches skip every file that already exists in the cache, so results the runtime or a later pass wrote are kept. A `robocopy` exit code below 8 means success: 1 is set when files were copied, and 2 is set because the cache holds files that the new directory does not. A code of 8 or more is a failure.
 
 `tests/startup_shader_cache_rekey_check.py` checks the tool on synthetic requests only: the names match the current keys, a newer graphics and compute revision gives other names for those requests, a second run and a current cache change nothing, and an incomplete request or an RTV variant without its base writes nothing. Re-keying recovers the requests, not the translations: some re-keyed pipelines can still fail to translate, which is separate from the cache key. Nothing here shows that a title runs.
 
@@ -1974,7 +1962,7 @@ keyed by thread id, not shared.
 Every run ends with `hook windows: entries=N windows=W unprotected=U deferred=D timeouts=T protection=on|off` in the
 console output, `finished.txt` and `files.txt`, also when everything is 0. `unprotected` (`U`) counts the exposed step windows in which another thread could
 not be held (a thread that has already exited is not counted: it runs no code), or the deadline passed, or protection was off with other threads alive (one exposed window can miss multiple calls). `--suspend-others 0` turns the holding off, to measure what it costs or to see the loss.
-The launchers pass it on: `run.ps1 -SuspendOthers 0`, `run.sh --suspend-others 0` (default 1 = hold).
+`run.ps1 -SuspendOthers 0` turns the hold off (the default is 1).
 
 Holding has a cost in long title runs. A run opens tens of thousands of step windows with about 100 threads alive,
 most of them during the load after the first-run pages. On one host (RTX 3080 Ti, i7-4790K, Windows 10), with the same
@@ -2001,7 +1989,7 @@ ctest --preset dev --no-tests=error -R '^startup_hook_(window|overlap)$' -V
 | `X2W_LOW_ADDRESSES=1` (`run.ps1 -LowAddresses`) | #1758: `tools/startup/launch.py` and `debug_launch.py` start the title with bottom-up ASLR always off (`PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY`, `PROCESS_CREATION_MITIGATION_POLICY_BOTTOM_UP_ASLR_ALWAYS_OFF`), so the title's own `VirtualAlloc` blocks come from the low end of the address space instead of a random start above 2^40. The package acceleration-structure builder refuses a destination address with bits set above bit 39 and receives the title's CPU address, which the shim cannot move. `startup_launch` runs a probe four times with the switch (every block ends below 2^40) and eight times without (at least one block ends above 2^40). |
 | `X2W_XMEM_LAZY_COMMIT=1` | experimental (#1199): a fresh physical-page slot is committed on its first CPU access instead of when its page is mapped. A vectored exception handler commits the slot. Writers that cannot fault one in (the main module's `ReadFile`, slot 133 placement, stand-in writes behind a commit check) call `x2w_xmem_commit_range` first. See [Mapped pages committed on first touch](experiments.md#mapped-pages-committed-on-first-touch) |
 | `X2W_XMEM_LAZY_STARTUP=1` (`run.ps1 -LazyMemory`, which also sets `X2W_XMEM_LAZY_COMMIT=1` and `X2W_XMEM_SHARED_VIEWS=1`) | experimental, with `X2W_XMEM_LAZY_COMMIT=1` (#1199): the [startup commit profile](experiments.md#reserve-and-commit-startup-blocks) only reserves blocks of 32 MiB and up, and the same handler commits them 256 KiB at a time on first touch. Slot 133 commits a whole block (`x2w_xmem_commit_block`) before a GPU resource is placed in it. The main module's `VirtualFree` import drops released blocks. Blocks of 32 MiB and up placed below 2^40 by `X2W_XMEM_STARTUP_BELOW_40` are also reserved lazily. See [Startup blocks committed on first touch](experiments.md#startup-blocks-committed-on-first-touch) |
-| `X2W_XMEM_JOIN_CALLS=1` (with `X2W_XMEM_SHARED_VIEWS=1`; `tools/startup/run.sh` sets both, `run.ps1 -LazyMemory` only `X2W_XMEM_SHARED_VIEWS`) | experimental: a mapping call whose pages continue the shared view that ends at its address joins that view instead of mapping a view of its own ([Physical pages in shared sections](#physical-pages-in-shared-sections)). Read once, with `X2W_XMEM_SHARED_VIEWS`, by the first mapping call; without shared views it does nothing |
+| `X2W_XMEM_JOIN_CALLS=1` (with `X2W_XMEM_SHARED_VIEWS=1`) | experimental: a mapping call whose pages continue the shared view that ends at its address joins that view instead of mapping a view of its own ([Physical pages in shared sections](#physical-pages-in-shared-sections)). Read once, with `X2W_XMEM_SHARED_VIEWS`, by the first mapping call; without shared views it does nothing |
 | `X2W_XMEM_GPU_MIRROR=1` | pairs a no-access graphics reservation with the read-write reservation of the same size made just before it, and maps every physical page into both (same section) |
 | `X2W_D3D12_PERMISSIVE=1` | wraps the device: recording command lists, console present, view tracking; on a runtime without shader model 6.6 (in-box Windows 10), root signatures with the heap-indexing flags (`0xC00`) are serialized again without them, and the copy kept for shader translation gets that call's bits back when `CreateRootSignature` receives the returned blob's own buffer (a copy of the bytes keeps the desktop flags; `d3d12_xs_shim_heap_indexing`). The retry runs only on runtimes that refuse the flags (before shader model 6.6); where the runtime accepts them, `d3d12_xs_shim_heap_indexing` reports a capability skip (77) |
 | `X2W_D3D12_RENDER=1` | draws through translated pipelines from `X2W_SHADER_CACHE` and forwards [single-record indirect Dispatch](experiments.md#gpu-written-indirect-dispatch-arguments), [DrawIndexed](experiments.md#gpu-written-indirect-indexed-draw-arguments), [Draw](experiments.md#gpu-written-indirect-draw-arguments), and [DispatchMesh](experiments.md#gpu-written-indirect-mesh-dispatch-arguments) for supported desktop pipelines and tracked placed buffers |
@@ -2047,7 +2035,7 @@ ctest --preset dev --no-tests=error -R '^startup_hook_(window|overlap)$' -V
 | `X2W_D3D12_DUMP_COMPOSITE=<directory>` | samples the composed window back buffer every 30 frames and also captures the next present after a two-second gap. Keeps the latest 32 BMPs in an existing directory. The `x2w-present composite` line associates the output with a successful DXGI Present. |
 | `X2W_PRESENT_COMPOSITE=1` | experimental, in render mode: the output window composites every presented plane, bottom to top, instead of showing plane 0 alone, and the highest plane above plane 0 is sampled as `x2w-render raw plane <i> (not composited)`. Off by default; the baseline capture and `x2w-render presented` read plane 0 either way. The compositor reserves the largest present it can draw (`src/startup_stubs/window_plane_capacity.h`), so an earlier one-plane present does not cap the switch at one plane. See [Presented planes](#presented-planes) |
 | `X2W_PRESENT_PLANE=<n>` | diagnostic, in render mode: the output window shows plane `n` of each present alone (plane 0 when `n` is past the count), with or without `X2W_PRESENT_COMPOSITE`; it takes priority over compositing. See [Presented planes](#presented-planes) |
-| `X2W_HIDE_TITLE_WINDOW=1` (`run.sh --hide-title-window`) | once a present has reached the output window, hides the title's own window; dialogs stay visible, and the window is shown again when a present misses the output window, until the next present reaches it ([Output window and fallback diagnostics](#output-window-and-fallback-diagnostics)). Keyboard input to the title after the hide is not measured. Off by default on every host |
+| `X2W_HIDE_TITLE_WINDOW=1` | once a present has reached the output window, hides the title's own window; dialogs stay visible, and the window is shown again when a present misses the output window, until the next present reaches it ([Output window and fallback diagnostics](#output-window-and-fallback-diagnostics)). Keyboard input to the title after the hide is not measured. Off by default |
 | `X2W_DRAW_DUMP_FRAME=<n>`, `X2W_DRAW_DUMP_DIR`, `X2W_DRAW_DUMP_PIXEL=<x>,<y>` | Full-resolution RGB snapshots of single-sample RGBA8/BGRA8 UNORM or sRGB targets after translated draws. A later present writes completed queue-fenced copies. At most 48 copies are pending or written; a copy whose fence reports device removal (`UINT64_MAX`) is released unwritten and frees its slot (`src/startup_stubs/draw_dump_tracking.h`, `ctest --preset dev --no-tests=error -R '^startup_dump_fence_(removed_control_)?warp$' -V`; the control must fail). With `X2W_DRAW_DUMP_PIXEL`, each copy covers one texel instead and the present writes `pixel_history.txt` in `X2W_DRAW_DUMP_DIR`: one line per translated draw with `draw=`, `frame=`, `x=`, `y=`, `key=`, `count=`, `format=`, `raw=` and, for an 8-bit four-channel target, `rgba=`. The bounded history names the last draw that changed the texel (`src/startup_stubs/pixel_history.h`, `ctest --preset dev --no-tests=error -R '^startup_pixel_history_' -V`). |
 | `X2W_TEARDOWN_REPORT=1`, `X2W_TEARDOWN_NO_GUARD=<pages, readbacks or all>` | Test accounting for the caches whose destructors run during the module's CRT teardown (`src/startup_stubs/d3d12_teardown.h`, #2572). With `X2W_TEARDOWN_REPORT`, each destroyed cache writes one `x2w-teardown <cache> detached=<n> released=<n>` line to stderr with `WriteFile`, because a stdio buffer would not be flushed from a CRT teardown. `X2W_TEARDOWN_NO_GUARD` names a cache whose detach at process exit becomes an ordinary release again: the negative control `startup_teardown_unload` runs against itself, where the termination check has to fail. Unset, both change nothing and no line is written. |
 | `X2W_AUDIO_PERMISSIVE=1` | enables the audio stand-ins. Without a DSP provider, `XDspActivate` clears valid outputs and reports unavailable resources, and failed `XDspSubmitCommand` calls leave the sequence unchanged. `XDspDeactivate` and `XDspDisconnect` refuse null and unknown handles with `E_INVALIDARG`. |
@@ -2085,8 +2073,8 @@ an earlier translation revision, run the recording build once to emit
 requests, run `python tools/startup/gfx2hlsl.py --pending <cache-directory>`,
 then start the build again.
 The first request of a process also writes the runtime's revisions to `<cache-directory>/revision.txt`
-(`graphics`, `compute` and `mesh57` lines). With `-Render -Translate` (`--render --translate`),
-`run.ps1` and `run.sh` compare that file with the `gfx2hlsl.py` they start
+(`graphics`, `compute` and `mesh57` lines). With `-Render -Translate`,
+`run.ps1` compares that file with the `gfx2hlsl.py` it starts
 (`tools/startup/shader_cache_revision.py`) and print one warning naming both revisions when they differ,
 or when the cache holds requests but no `revision.txt`: every cached request would be refused as a key
 mismatch. The warning comes before the watcher starts, or after the run when the run's own stand-ins
@@ -2908,7 +2896,6 @@ into the caller's buffer. The count is in records, the capacity in bytes. A clos
 is refused (E_INVALIDARG). A lookup of a name with no container directory keeps the stand-in's
 empty result (S_OK, zero callbacks). Slots 12 and 15 still report nothing, and other interface identities keep
 the empty results.
-[PC GDK thunk mapping](https://github.com/ivall/xcl/blob/64b3f35599bb7102f55d640e1a791e7d6dd3b175/crates/xcl/src/hle/xgameruntime/gdk_table.rs#L261-L270) ·
 [enumeration and sizing sample](https://learn.microsoft.com/en-us/gaming/gdk/docs/reference/system/xgamesave/functions/xgamesaveenumerateblobinfo) ·
 [synchronous read contract](https://learn.microsoft.com/en-us/gaming/gdk/docs/reference/system/xgamesave/functions/xgamesavereadblobdata)
 `ctest --preset dev --no-tests=error -R '^startup_gamesave_read(_after_async_submit)?$'` runs two source-built processes
@@ -2942,7 +2929,7 @@ another process commits a whole new generation (a third blob for slot 14). The r
 the old generation whole: a reader that locks per blob or lists twice mixes the two. The `_unlocked`
 copy must be caught with a mixed or incomplete generation.
 
-Slot 28 first asks the Windows gaming runtime to accept the caller's async block. On rejection it returns before taking staged actions. Once accepted it commits the files and calls `XAsyncComplete` with the status for that block. Slot 29 retrieves the status with the matching operation identity. File publication is synchronous within slot 28. The caller's completion routine can run inline or through its selected completion queue. [XAsyncBegin](https://learn.microsoft.com/en-us/gaming/gdk/docs/reference/system/xasyncprovider/functions/xasyncbegin) · [XAsyncComplete](https://learn.microsoft.com/en-us/gaming/gdk/docs/reference/system/xasyncprovider/functions/xasynccomplete) · [PC GDK async interface slots](https://github.com/ivall/xcl/blob/64b3f35599bb7102f55d640e1a791e7d6dd3b175/crates/xcl/src/hle/xgameruntime/gdk_table.rs#L57-L64)
+Slot 28 first asks the Windows gaming runtime to accept the caller's async block. On rejection it returns before taking staged actions. Once accepted it commits the files and calls `XAsyncComplete` with the status for that block. Slot 29 retrieves the status with the matching operation identity. File publication is synchronous within slot 28. The caller's completion routine can run inline or through its selected completion queue. [XAsyncBegin](https://learn.microsoft.com/en-us/gaming/gdk/docs/reference/system/xasyncprovider/functions/xasyncbegin) · [XAsyncComplete](https://learn.microsoft.com/en-us/gaming/gdk/docs/reference/system/xasyncprovider/functions/xasynccomplete)
 
 `ctest --preset dev --no-tests=error -R '^startup_gamesave_submit_'` checks denied starts and retries, two overlapping blocks and completion that reads the file and slot 29 before slot 28 returns. The system variant uses the installed Windows gaming runtime with an immediate work/completion queue. It reports a capability skip when the runtime or queue is unavailable.
 
@@ -3082,7 +3069,7 @@ These are measured on one executable; treat them as hypotheses for others.
   #2618
 - **Soft asserts.** Retail code keeps `int3` instructions followed by a continuation. Without a
   debugger the title's handler steps over them; under the startup debugger use
-  `-AssertSites N` (`--assert-sites N` for `run.sh`), which steps over every hit at up to N distinct
+  `-AssertSites N`, which steps over every hit at up to N distinct
   main-image `int3` sites, so a site that repeats never runs the budget out however long the run is.
   The first hit at one more site still stops the run, as do `X2W_STOP_AT` sites. `-ContinueAsserts N`
   counts hits instead: it steps over the first N hits at any site. A hit is stepped over when either
@@ -3236,14 +3223,14 @@ These are measured on one executable; treat them as hypotheses for others.
   The source-built 2D draw reads distinct colors from mips zero and two, and a wrong-mip
   reference must fail at pixel (0, 0). The 3D case checks nonconsecutive address registers
   during translation. Run `ctest --preset release --no-tests=error -R '^startup_image_load_mip_' -V`.
-  The array case is checked by `startup_image_2d_array_`: translation controls (also run on Linux) and a
+  The array case is checked by `startup_image_2d_array_`: translation controls and a
   draw of a 4x4 texture of two slices with three mips whose cells all differ, with mutants that exchange
   slice and mip, ignore the mip, or shift it by one. The draw was written without a Windows run. Cube maps
   are still refused for `image_load_mip`.
 - **Packed 2D load coordinates.** Plain 2D `image_load` with `a16` reads unsigned x and y from the low and
   high halves of one VGPR and reads mip zero. The packed form requires one address VGPR without an
   NSA extension. Plain loads refuse an empty `dmask`, `r128`, `lwe`, `d16`, `tfe` and reserved bits.
-  The source-built startup mip-load check covers this translation on Linux.
+  The source-built startup mip-load check covers this translation on Windows.
 - **Packed 2D sample coordinates.** Plain 2D `image_sample` and `image_sample_lz` with `a16` unpack two
   IEEE binary16 coordinates from one VGPR (`float2(f16tof32(p), f16tof32(p >> 16))`) without an NSA
   extension, and both the offline and runtime cache keys advance to `x2w-startup-shader-6` so pre-fix
@@ -4102,9 +4089,8 @@ view (`src/xmem_mapped_pages.cpp`). Before, every page had a section and a view 
 slow for a start-up batch of about 100,000 pages (measured under Wine: 42.9 s for 100,000 pages,
 82 ms with shared sections and views).
 
-Start-up maps nearly every page with a call of its own, and under Wine each map costs more the
-more views the process has. With `X2W_XMEM_JOIN_CALLS=1` as well (off by default; `tools/startup/run.sh`
-sets it, `run.ps1 -LazyMemory` does not), a mapping call whose pages all continue the view that ends at its
+Start-up maps nearly every page with a call of its own. With `X2W_XMEM_JOIN_CALLS=1` as well
+(off by default), a mapping call whose pages all continue the view that ends at its
 address, on the next slots of the same section and inside the same reservation of the shim, joins
 that view: the view is unmapped, its placeholder is joined with the new pages' placeholder, and one
 view is mapped over both. It is taken apart the same way as in an unmap (below), and if a step is
@@ -4113,10 +4099,7 @@ view stops at 64 pages (`max_merged_run_pages`): a page that would make it longe
 its own, which the next pages join. Every later unmap inside a joined view takes the whole view
 apart, so the cap bounds that work too. Only joined views are capped: a view mapped by one call
 covers as many of its pages as follow each other in address and in their section, and an unmap inside it maps the surviving pages again
-with one view per contiguous stretch, as long as before the cap. Measured under Wine with every byte of the view written
-(`xmem_cross_call_merge_check timing`): an unmap inside a view of 64 pages took 0.28 ms, of 512
-pages 2.1 ms and of 4096 pages 13 ms; joining a page to a view of 63 took 1.5 ms, about what a page
-mapped on its own costs (1.4 ms).
+with one view per contiguous stretch, as long as before the cap.
 
 Unmapping a page inside a shared view unmaps that view and maps its other pages again. A thread
 that touches one of those pages in between takes an access violation. Each view mapped inside an

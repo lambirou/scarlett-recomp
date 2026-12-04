@@ -63,7 +63,7 @@ lanes, so the native execution test reports a capability skip there.
   `3623fe661ae35c6c80ac221f14d85be76aa870f1` is Apache-2.0 WITH LLVM-exception.
 - [DXIL AtomicBinOp and AtomicCompareExchange](https://github.com/microsoft/DirectXShaderCompiler/blob/main/docs/DXIL.rst#atomicbinop)
   define the destination and coordinate contract.
-- The public [shadPS4 compare-and-swap report](https://github.com/shadps4-emu/shadPS4/pull/4109)
+- The public 
   was observed 2026-11-27 at merge `85476e55ea70201c470eb618193864844bead976`
   under GPL-2.0. It documents capability. The implementation and fixtures
   in this repository were developed independently.

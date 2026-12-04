@@ -1304,8 +1304,8 @@ bool save_call(int slot, u64* args, u64* result)
 }
 
 // ---- other areas, answered as an offline console with one installed package --------------------
-// Which provider is which area, and what an offline console answers, follow the public VIctory
-// project's runtime notes (VIctory, used as a reference for facts only).
+// Which provider is which area, and what an offline console answers, follow the public external implementation
+// project's runtime notes (external implementation, used as a reference for facts only).
 unsigned env_number(const char* name, unsigned fallback, int base)
 {
     char text[32]{};
@@ -1402,8 +1402,8 @@ bool area_call(const GUID& provider_id, int slot, u64* args, u64* result)
     if (slot == 3 && IsEqualGUID(provider_id, store_provider_id)) {
         // XStoreCreateContext(user, &context). Vtable slot 3 of XStoreImpl
         // (0dd112ac-7c24-448c-b92b-3960fb5bd30c): QueryInterface, AddRef, Release, then this.
-        // The public GDK takes the console user and writes an XStoreContextHandle. The VIctory
-        // runtime notes (VIctory, facts only) answer it offline by writing one
+        // The public GDK takes the console user and writes an XStoreContextHandle. The external implementation
+        // runtime notes (external implementation, facts only) answer it offline by writing one
         // context and returning success; catalog, licence and purchase methods stay unanswered.
         // Only the local user is answered. A different user is refused and the output is left
         // unchanged. A buffer that cannot be written is E_INVALIDARG.

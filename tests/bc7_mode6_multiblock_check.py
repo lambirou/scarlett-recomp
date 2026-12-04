@@ -42,7 +42,7 @@ def main():
     compiler, renderer, backend = sys.argv[1:]
     reference_tools = os.environ.get("BCPACK_REFERENCE_TOOLS")
     if not reference_tools:
-        print("Set BCPACK_REFERENCE_TOOLS to the pinned Leonida tools directory", flush=True)
+        print("Set BCPACK_REFERENCE_TOOLS to a local tools directory", flush=True)
         return 77
     tools = Path(reference_tools).resolve()
     if not (tools / "bcpack.py").is_file():

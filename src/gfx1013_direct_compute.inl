@@ -1190,7 +1190,7 @@ struct DirectCompute {
                     Symbol{Symbol::Type::root_stride_one_high, low.value, 1u};
                 if (low.offset || (!(s.at(i.src[0] + 1) == high) && !stride_one))
                     refuse(i.pc, "mismatched root address high half");
-                // Like Victory's Source::Built, retain the root identity through
+                // Retain the root identity through
                 // SGPR copies. Scalar buffer loads read dwords at byte offsets.
                 // Accept a finite byte bound or the unbounded NUM_RECORDS form
                 // only for this verified zero-stride, byte-address V# layout.
@@ -2041,7 +2041,7 @@ struct DirectCompute {
                     if (implicit)
                         args.emplace_back("float", "undef");
                 } else if (sample_grad) {
-                    // Victory emit/lower.rs: d/dx and then d/dy of spatial
+                    // d/dx and then d/dy of spatial
                     // coordinates precede the coordinates, excluding array slices.
                     for (unsigned axis = 0; axis < 2; ++axis) {
                         std::array<string, 3> d{"undef", "undef", "undef"};
@@ -2190,7 +2190,7 @@ struct DirectCompute {
         }
         const auto op = decode_local_data(i.a, i.b);
         // The host executes a guest wave64 on two wave32s. Meet before
-        // each operation, outside its lane predicate, as in Victory split_lds.
+        // each operation, outside its lane predicate.
         if (wave64)
             barrier();
         const auto label = to_string(label_number++);
@@ -2379,8 +2379,7 @@ struct DirectCompute {
     }
     string packed_half_rne(const string &bits) {
         // Round the integer significand to nearest even. Some desktop
-        // implementations truncate legacyF32ToF16 (Victory 9376fd6,
-        // emit/lower.rs::f16_nearest). This also preserves subnormals.
+        // implementations truncate legacyF32ToF16. This also preserves subnormals.
         const auto sign = ir.binary("and", ir.binary("lshr", bits, "16"), "32768");
         const auto mag = ir.binary("and", bits, "2147483647");
         const auto exp = ir.binary("lshr", mag, "23");
@@ -4106,7 +4105,7 @@ struct DirectCompute {
         } else {
             auto a = fp(0);
             if (n == "v_fma_f32" || n == "v_fmac_f32" || n == "v_fmamk_f32" || n == "v_fmaak_f32") {
-                // Victory emit/lower.rs uses DXIL FMad for gfx10 f32 FMA.
+                // DXIL FMad implements gfx10 f32 FMA.
                 auto as_float = [&](const string &bits) { return ir.value("bitcast i32 " + bits + " to float"); };
                 auto b = n == "v_fmamk_f32" ? as_float(to_string(i.literal)) : fp(1);
                 auto c = n == "v_fmac_f32" ? as_float(read(i.dst)) : n == "v_fmaak_f32" ? as_float(to_string(i.literal)) :
@@ -5288,7 +5287,7 @@ struct DirectCompute {
         if (auto dst = carry_destination(i)) {
             if (pixel_stage || (graphics_input && ir.loop_dependencies) || i.dpp_control || i.clamp || i.neg || i.scale)
                 refuse(i.pc, "unsupported carry instruction stage or operand modifiers");
-            // Victory add_sub_carry and pixel_aot model unsigned carry/borrow
+            // The carry model and pixel_aot represent unsigned carry/borrow
             // as lane bits. Snapshot both operands and carry-in before writing
             // the result VGPR or its possibly aliased scalar mask.
             const bool add = n.substr(0, 5) == "v_add";
@@ -6165,7 +6164,7 @@ struct DirectCompute {
         const bool scalar = n.substr(0, 2) == "s_";
         if (i.enc != Encoding::Vop1 && i.enc != Encoding::Sop1)
             b = val(1);
-        // As in Victory's SALU lowering and pixel_aot's SGPR-pair rules,
+        // Following the SALU lowering and pixel_aot's SGPR-pair rules,
         // bitset reads its previous destination and leaves SCC alone.
         if (n == "s_bitset0_b32" || n == "s_bitset1_b32" || n == "s_bitset0_b64" || n == "s_bitset1_b64") {
             const bool pair = n.substr(n.size() - 3) == "b64";

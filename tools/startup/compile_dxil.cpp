@@ -382,7 +382,7 @@ static std::optional<std::string> compile_one(x2w::ShaderDxilCompiler& compiler,
             if (!(meta >> enable >> address >> wave))
                 throw std::runtime_error("raw mesh PS needs meshps1 enable address wave (decimal)");
         } else if (tag == "meshps2") {
-            // As in Victory's native PS reflection, this record names the
+            // The native PS reflection record names the
             // inputs delivered by ADDR when a separate ENA mask is unavailable.
             if (!(meta >> address >> wave))
                 throw std::runtime_error("raw mesh PS needs meshps2 input-address wave (decimal)");

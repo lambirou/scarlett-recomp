@@ -103,14 +103,14 @@ def require_rust_backend(ttpf):
     """Check the native library used by the selected decoder before starting a batch."""
     native = getattr(getattr(ttpf, "bcpack", None), "_native", None)
     if native is None:
-        raise RuntimeError("The selected Leonida tools do not include the optional Rust BCPack backend.")
+        raise RuntimeError("The selected tools do not include the optional Rust BCPack backend.")
     try:
         library = native.library()
         for kernel in ("unpack_lanes", "decode_strict_bc1", "decode_strict_mode6", "rebuild_calibrated_bc1"):
             getattr(library, kernel)
     except (OSError, AttributeError) as exc:
         raise RuntimeError(
-            "Could not load the Rust BCPack kernels. Build the selected Leonida "
+            "Could not load the Rust BCPack kernels. Build the selected tools' "
             "tools/bcpack_calibration crate in release mode."
         ) from exc
 
@@ -338,7 +338,7 @@ def batch_export(pool_path: Path, out_dir: Path,
             calibrated.native()
         except (ImportError, AttributeError, OSError) as exc:
             raise RuntimeError(
-                f"Cannot load the fitted decoder from the selected Leonida tools: {exc}. "
+                f"Cannot load the fitted decoder from the selected tools: {exc}. "
                 "Install NumPy and build tools/bcpack_calibration in release mode."
             ) from exc
 
@@ -435,7 +435,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--require-rust", action="store_true",
                         help="Require the optional Rust BCPack library to load before exporting")
     parser.add_argument("--calibration", type=Path,
-                        help="Retry strict failures with a local version-1 Leonida calibration profile")
+                        help="Retry strict failures with a local version-1 calibration profile")
     args = parser.parse_args(argv)
 
     if not args.pool.exists():

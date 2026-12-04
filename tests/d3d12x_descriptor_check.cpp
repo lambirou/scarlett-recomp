@@ -1,6 +1,6 @@
-// Source-built XCL-09 fixture for CBV/SRV/UAV and sampler descriptor heaps.
+// Source-built console probe 09 fixture for CBV/SRV/UAV and sampler descriptor heaps.
 // D3D12Xbox publishes no descriptor-heap creation export: the fixture creates the
-// device through d3d12_xs.dll!D3D12XboxCreateDevice (XCL-08), then uses the desktop
+// device through d3d12_xs.dll!D3D12XboxCreateDevice (console probe 08), then uses the desktop
 // ID3D12Device descriptor-heap methods on that device.
 #include <windows.h>
 #include <d3d12.h>

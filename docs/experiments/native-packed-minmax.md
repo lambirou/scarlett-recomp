@@ -21,12 +21,12 @@ produce the repository's canonical quiet NaN, a payload convention that
 still needs RDNA hardware evidence. A non-preserving or unproven binary16
 denormal mode is refused.
 
-The public shadPS4 packed-FP16 work helped identify this family as a
+The public external emulator packed-FP16 work helped identify this family as a
 recompiler capability to check. The observation was made on 2026-11-27
 at its merged commit `34b35b526e3bfbb8a6f22c11035cb051174ac6f1` under
 GPL-2.0. The DXIL lowering and fixtures were written in scarlett2windows.
-[shadPS4 PR #4354](https://github.com/shadps4-emu/shadPS4/pull/4354)
-[Pinned shadPS4 commit](https://github.com/shadps4-emu/shadPS4/commit/34b35b526e3bfbb8a6f22c11035cb051174ac6f1)
+
+
 
 Instruction forms and half selectors follow AMD's public ISA and LLVM
 21.1.0 syntax documentation. The LLVM revision observed on 2026-11-27

@@ -16,7 +16,7 @@ struct GraphicsStage {
     std::set<unsigned> overwritten_inputs;
     std::map<unsigned, string> branch_inputs;
     // SPI_PS_INPUT_ADDR order and DXIL interpolation modes, following
-    // victory-shader (9376fd6), io.rs and emit/lower.rs::barycentric.
+    // the GFX10 barycentric input allocation.
     static constexpr unsigned bary_modes[] = {6, 2, 3, 0, 7, 4, 5};
     const string &incoming_input(unsigned reg) {
         auto [it, new_value] = branch_inputs.try_emplace(reg);
@@ -2942,8 +2942,7 @@ NativeComputeShader lower_graphics(GuestShaderStage &stage, unsigned first_srv =
     if (pixel && !stage.wave32) live_kill.find(program);
     // A pixel discards when its invocation bit is removed from EXEC and the
     // only remaining work is local ALU plus its color export. The wave-empty
-    // shortcut then reaches an empty EXP_NULL/end block. See Victory's pixel
-    // export/discard lowering and gfx2hlsl.py's masked color export.
+    // shortcut then reaches an empty EXP_NULL/end block. The masked color export follows.
     unsigned discard_pc = UINT_MAX, combine_pc = UINT_MAX, mask_reg = UINT_MAX, kill_pc = UINT_MAX;
     if (pixel && !stage.wave32 && program.code.size() >= 6) {
         auto &ops = program.code;
@@ -5317,7 +5316,7 @@ NativeComputeShader lower_graphics(GuestShaderStage &stage, unsigned first_srv =
             }
             // Two complementary packed FMAs under the same EXEC define
             // the entire VGPR. Its incoming bits are dead when neither operation
-            // also reads it as an explicit operand (Victory lower.rs: mixlo/mixhi).
+            // also reads it as an explicit operand.
             const bool low = i.name == "v_fma_mixlo_f16";
             if (pixel && (low || i.name == "v_fma_mixhi_f16") && alu.graphics_predicate.empty() &&
                 !alu.graphics_registers.count(i.dst) && !graphics.partial.count(i.dst)) {

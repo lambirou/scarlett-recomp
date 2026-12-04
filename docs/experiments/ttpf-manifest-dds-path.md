@@ -28,5 +28,5 @@ python -B tests/ttpf_batch_export_cli_check.py
 ```
 
 These checks use the mocked exporter and generated inputs; the optional local
-Leonida integration test can skip when its tools are not installed. They make
+optional reference tools integration test can skip when its tools are not installed. They make
 no claim about image decoding correctness.

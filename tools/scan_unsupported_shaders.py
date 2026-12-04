@@ -1190,7 +1190,7 @@ def get_implementation_target(opcode: str, category: str) -> str:
 
 
 def generate_progress_dashboard(results: list[dict], output_dir: Path) -> tuple[Path, Path]:
-    """Generate AnyPS5-style visual progress dashboard (PROGRESS.md and progress.json)."""
+    """Generate a visual shader-coverage dashboard (PROGRESS.md and progress.json)."""
     output_dir.mkdir(parents=True, exist_ok=True)
     timestamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
@@ -1473,7 +1473,7 @@ def generate_reports(results: list[dict], output_dir: Path):
                     f.write(f"... and {len(r['unsupported_details']) - 50} more lines\n")
                 f.write("```\n\n</details>\n\n")
 
-    # Generate AnyPS5-style progress dashboard
+    # Generate the shader-coverage dashboard
     generate_progress_dashboard(results, output_dir)
 
     return json_path, md_path
@@ -1507,7 +1507,7 @@ def main():
     coverage = (total_supp_insns / total_insns * 100.0) if total_insns > 0 else 0.0
 
     print("\n" + "=" * 65)
-    print(" SCAN RESULTS SUMMARY (AnyPS5 Style Dashboard) ")
+    print(" SCAN RESULTS SUMMARY (shader coverage dashboard) ")
     print("=" * 65)
     print(f"Instruction Coverage: {make_progress_bar(coverage, 24)}")
     print(f"Total Shaders Scanned:                     {total:,}")

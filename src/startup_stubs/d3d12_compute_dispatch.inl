@@ -1994,7 +1994,7 @@ const char* map_compute_raw_heap(Wrapper* self, const Pass& pass, unsigned min_b
     bool synced = false, watched = false, readable = true;
     RawAddressReads address_reads;
     {
-        // Like the host heap pass in VIctory, prepare the immutable inputs
+        // Like the host heap pass, prepare the immutable inputs
         // alongside other lists' recording. Binding and read windows below
         // still belong to this recording and use the current resources.
         ReleaseSRWLockExclusive(&draw_lock);

@@ -3,7 +3,7 @@
 // Public GDK documentation describes XSystemGetDeviceType and the XSystemDeviceType values
 // (Pc = 1, XboxScarlettLockhart = 6, XboxScarlettAnaconda = 7). The proxied runtime calls seen in
 // startup runs include no device-type method. A public runtime reimplementation's notes
-// (VIctory, facts only) say the value is not a runtime call: title code reads
+// say the value is not a runtime call: title code reads
 // HKLM\Software\Microsoft\Windows NT\CurrentVersion\OEM, DWORD value ConsoleMode, where 0x60 is
 // Series S, 0x64 is Series X and a missing value is a PC. Those three readings are that source's,
 // not measured here.

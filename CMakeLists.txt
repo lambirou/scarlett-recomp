@@ -1,4 +1,9 @@
 cmake_minimum_required(VERSION 3.21)
+
+if(NOT WIN32)
+    message(FATAL_ERROR "scarlett-recomp supports only x64 Windows hosts.")
+endif()
+
 project(scarlett2windows LANGUAGES CXX)
 
 enable_testing()
@@ -32,10 +37,9 @@ if(WIN32)
         add_executable(compile_dxil tools/startup/compile_dxil.cpp)
         target_compile_features(compile_dxil PRIVATE cxx_std_20)
         target_link_libraries(compile_dxil PRIVATE x2w_shader_compiler)
-        # /W4 /WX is MSVC's warning set. CMake also sets MSVC for clang-cl, which presents the
-        # MSVC command line, but clang warns where MSVC does not: /W4 /WX makes
-        # src/gfx1013_vertex_id.cpp fail with -Wmissing-field-initializers, so the clang-cl
-        # cross-compile in docs/non-windows-hosts.md could not build this target (#3853).
+        # /W4 /WX is MSVC's warning set. Clang presents the MSVC command line through
+        # clang-cl, but warns where MSVC does not. Keep the warning ratchet restricted to
+        # the MSVC toolset used by the supported Windows build.
         if(MSVC AND NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
             target_compile_options(x2w_shader_compiler PRIVATE /W4 /permissive-)
             target_compile_options(compile_dxil PRIVATE /W4 /permissive-)
@@ -3268,7 +3272,7 @@ foreach(scenario IN ITEMS exports serialize deserialize iids warp_root heap_inde
 endforeach()
 # 77: the desktop runtime accepts the heap-indexing flags (shader model 6.6), so the retry is unreachable.
 set_tests_properties(d3d12_xs_shim_heap_indexing PROPERTIES SKIP_RETURN_CODE 77)
-# D3D12XboxCreateDevice device-slot inventory and source-built creation fixture (#XCL-08).
+# D3D12XboxCreateDevice device-slot inventory and source-built creation fixture (#console probe 08).
 set(d3d12x_pso_header "${CMAKE_CURRENT_BINARY_DIR}/d3d12x_pso_cs.h")
 add_custom_command(OUTPUT "${d3d12x_pso_header}"
     COMMAND "${DXC_EXECUTABLE}" -T cs_6_0 -E CSMain -Vn d3d12x_pso_cs
@@ -3321,7 +3325,7 @@ add_test(NAME d3d12x_device_struct_return_neither_control_warp COMMAND d3d12x_de
     "$<TARGET_FILE:d3d12_xs_shim>" struct-return warp)
 set_tests_properties(d3d12x_device_struct_return_neither_control_warp PROPERTIES
     PASS_REGULAR_EXPRESSION "FAIL: struct_return reject neither_is_device: returned ")
-# Static-sampler root signature and compute PSO through D3D12XboxCreateDevice (#XCL-19).
+# Static-sampler root signature and compute PSO through D3D12XboxCreateDevice (#console probe 19).
 foreach(adapter IN ITEMS warp hardware)
     add_test(NAME d3d12x_pso_static_sampler_${adapter} COMMAND d3d12x_device_check
         "$<TARGET_FILE:d3d12_xs_shim>" pso ${adapter})
@@ -3330,7 +3334,7 @@ add_test(NAME d3d12x_pso_reject_warp COMMAND d3d12x_device_check
     "$<TARGET_FILE:d3d12_xs_shim>" reject warp)
 set_tests_properties(d3d12x_pso_static_sampler_hardware PROPERTIES SKIP_RETURN_CODE 77)
 
-# D3D12.X descriptor heaps, CPU/GPU handles and descriptor table records (#XCL-09).
+# D3D12.X descriptor heaps, CPU/GPU handles and descriptor table records (#console probe 09).
 set(d3d12x_descriptor_cs "${CMAKE_CURRENT_BINARY_DIR}/d3d12x_descriptor_cs.h")
 add_custom_command(OUTPUT "${d3d12x_descriptor_cs}"
     COMMAND "${DXC_EXECUTABLE}" -T cs_6_0 -E CSMain -Vn d3d12x_descriptor_cs
@@ -3356,7 +3360,7 @@ foreach(adapter IN ITEMS warp hardware)
 endforeach()
 set_tests_properties(d3d12x_descriptor_heap_hardware d3d12x_descriptor_table_hardware
     d3d12x_descriptor_negative_hardware PROPERTIES SKIP_RETURN_CODE 77)
-# D3D12.X compute command list recording, transitions, clear and readback (#XCL-10).
+# D3D12.X compute command list recording, transitions, clear and readback (#console probe 10).
 set(d3d12x_compute_list_cs "${CMAKE_CURRENT_BINARY_DIR}/d3d12x_compute_list_cs.h")
 add_custom_command(OUTPUT "${d3d12x_compute_list_cs}"
     COMMAND "${DXC_EXECUTABLE}" -T cs_6_0 -E CSMain -Vn d3d12x_compute_list_cs
@@ -3382,7 +3386,7 @@ foreach(adapter IN ITEMS warp hardware)
 endforeach()
 set_tests_properties(d3d12x_compute_list_hardware PROPERTIES SKIP_RETURN_CODE 77)
 
-# D3D12.X graphics command list: one source-built triangle through a VS/PS PSO (#XCL-12).
+# D3D12.X graphics command list: one source-built triangle through a VS/PS PSO (#console probe 12).
 foreach(stage IN ITEMS vs ps)
     string(TOUPPER "${stage}" entry)
     set(d3d12x_graphics_header "${CMAKE_CURRENT_BINARY_DIR}/d3d12x_graphics_${stage}.h")
@@ -5602,10 +5606,6 @@ if(EXISTS "${INTAKE_PYTHON}")
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/startup_refusal_census_check.py")
     add_test(NAME startup_run_ps1 COMMAND "${INTAKE_PYTHON}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/startup_run_ps1_check.py")
-    # The Linux launcher's check exits 77 on Windows; the Ubuntu job runs it.
-    add_test(NAME startup_run_sh COMMAND "${INTAKE_PYTHON}" -B
-        "${CMAKE_CURRENT_SOURCE_DIR}/tests/startup_run_sh_check.py")
-    set_tests_properties(startup_run_sh PROPERTIES SKIP_RETURN_CODE 77)
     add_test(NAME xmem_shim_mapped_pages COMMAND "${INTAKE_PYTHON}" -B
         "${CMAKE_SOURCE_DIR}/tests/xmem_mapped_pages_check.py" "$<TARGET_FILE:xmem_shim>")
     # Large batches: pages as slots of shared sections, adjacent pages in one view.

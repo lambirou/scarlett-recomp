@@ -1,5 +1,4 @@
-// Single-block read-only descriptor waterfalls. See victory-shader/resource.rs
-// (waterfall) and tools/startup/gfx2hlsl.py (waterfall_refusal). Every pass
+// Single-block read-only descriptor waterfalls. Every pass
 // removes exactly the lanes it sampled. No other loop effect can be projected
 // onto an individual invocation.
 struct PixelWaterfalls {

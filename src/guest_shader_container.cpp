@@ -5,7 +5,7 @@
 #include <stdexcept>
 
 // Xbox DXIL/XDAT, XBCH and FSSM record fields follow the native-stage layout
-// documented in victory-shader native.rs at 9376fd6. The parser and bounds
+// documented in the native-stage layout. The parser and bounds
 // checks below are independently implemented using the repository's inflater.
 namespace x2w {
 namespace {

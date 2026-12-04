@@ -80,7 +80,7 @@ The host runtime measured RDNA2 raw bounds as a whole-access check:
 in_range = (offen + soffset + 4 <= NUM_RECORDS)
 ~~~
 
-Leonida's 732-case measurement on gfx1036 found the per-access four-byte bound,
+the local decoder's 732-case measurement on gfx1036 found the per-access four-byte bound,
 including soffset in raw mode. Its OOB_SELECT = 0 and 1 rules differ, and whether
 gfx1013 matches gfx1036 remains open. This proposal accepts mode 3 only and records that
 console-specific premise.
@@ -197,6 +197,6 @@ adapter, driver, Windows build, commit and debug-layer state.
 ## References
 
 - scarlett2windows issue #319
-- [Leonida's measured buffer bounds](https://github.com/ItsNotRexed/Leonida/blob/4eb6155d/docs/buffer_bounds.md)
+- 
 - [AMD RDNA 2 instruction-set reference](https://gpuopen.com/download/rdna2-shader-instruction-set-architecture.pdf)
-- [TomBox's independent direct-buffer regression](https://github.com/brcly/TomBox/blob/ca6cf6a6b44e36d3ca4420db55a660a7bc6d6d5a/crates/tuxbox-xshader/tests/mem_conformance.rs)
+- 

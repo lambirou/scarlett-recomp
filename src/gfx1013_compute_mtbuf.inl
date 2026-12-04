@@ -1,7 +1,7 @@
 // MTBUF uses the instruction's explicit format and the descriptor's byte range.
 // Format numbers follow tools/disasm_rdna2.py MTBUF_FORMATS. Conversion and
 // unaligned addressing follow gfx2hlsl.tbuffer / ldu, cross-checked against
-// Victory 9376fd6 format_load. Only the runtime-checked identity raw SRV is used, or
+// the GFX10 format_load rules. Only the runtime-checked identity raw SRV is used, or
 // its byte window (the byte-address rewrite of the descriptor, read as the same raw view).
 enum class ChannelNumber { unorm, snorm, uscaled, sscaled, uint_, sint, float_ };
 struct MtbufFamily {
@@ -55,7 +55,7 @@ void formatted_byte_load(const Inst &i, const State &s, const string &byte_windo
         refuse(i.pc, "MTBUF destination tuple overflow");
     const auto component_width=[&](unsigned j) {
         // The name lists the most significant field first; logical X is
-        // the low field. See Victory lower.rs format_layout.
+        // the low field. This follows the format_layout field ordering.
         return family->bits ? family->bits : j==(family->first==44 ? 0u : 3u) ? 2u : 10u;
     };
     unsigned requested_bits=0;

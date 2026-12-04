@@ -219,5 +219,5 @@ flow test without pretending the general pass is finished.
   wave-reduction recogniser, and the slot 57 skeleton.
 - `docs/experiments/startup-mesh57-wave-block.md` and `startup-mesh57-dead-block-scalar.md`.
 - Issues #2125, #2413, #2023, #1723 and #1143.
-- The public design description of DexNom/VIctory's `structure.rs` (GPL-3.0; read-only, no code
+- The public design description of external design's `structure.rs` (GPL-3.0; read-only, no code
   copied): per-lane booleans, EXEC removal, structured control flow, helper lanes.

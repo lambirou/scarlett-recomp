@@ -525,7 +525,7 @@ class BatchExportTests(unittest.TestCase):
         """Verify real pinned exporter with generated synthetic TTPF input and independent pixel decoding."""
         tools_path = None
         if not (os.environ.get("TTPF_TOOLS_DIR") or os.environ.get("BCPACK_REFERENCE_TOOLS")):
-            tools_path = ROOT / "out" / "Leonida" / "tools"
+            tools_path = ROOT / "out" / "reference-tools" / "tools"
             if not (tools_path / "ttpf_mips.py").is_file():
                 self.skipTest("optional local ttpf tools directory")
         tools = batch.load_tools(tools_path)

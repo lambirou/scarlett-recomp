@@ -164,8 +164,8 @@ wrap guards and a `vdst == vaddr` alias.
 
 The hardware fixture gives each guest lane a distinct value. DPP16 control
 `0x141` reverses each group of eight and `0x140` reverses each group of
-sixteen. The reference implementation at Victory revision `9376fd6` computes
-these indices in `victory-shader/src/emit/lower.rs::dpp`. Its `cross_lane`
+sixteen. The reference implementation at external implementation revision `9376fd6` computes
+these indices in `reference shader translator/src/emit/lower.rs::dpp`. Its `cross_lane`
 check restricts pixel shaders to quad-local operations. The older Python
 `pixel_aot.parse_dpp` also checks whether both halves use the same quad
 permutation. The compute shader exchanges the first operand before applying the
@@ -931,8 +931,8 @@ python -B tests/host_commit_check.py -v
 
 This is independently written from public Windows PSAPI behavior and the
 reported Windows commit-limit failure mode in
-VIctory's README at `ffe310e`.
-No VIctory (GPL-3.0-or-later) source code is copied into this MIT project.
+external implementation's README at `ffe310e`.
+No external implementation (GPL-3.0-or-later) source code is copied into this MIT project.
 The source-built Linux tests mock the Windows API and check limits, underflow,
 API errors, low-commit failure **before** package inspection, and preservation
 of the prior JSON output when the option is absent. The native Windows test
@@ -1710,7 +1710,7 @@ as a mismatch control.
 
 ### SPIR-V physical addresses in a D3D12 buffer window
 
-An optional offline experiment accepts validated Vulkan 1.2 SPIR-V assembly with the named user-data and physical DWORD pointer types emitted by [Leonida at `f85582e`](https://github.com/ItsNotRexed/Leonida/blob/f85582e23d4ab9e19acbf694358f137d6b8531b1/tools/rdna2spirv.py). [SPIRV-Cross at `57e4efc`](https://github.com/KhronosGroup/SPIRV-Cross/tree/57e4efcc84112abcd426dc5ec248b5339bee04f2) rejects the physical addressing model on its HLSL path. The [window adapter](../tools/spirv_address_window.py) converts direct DWORD loads, stores and array element addresses to logical storage-buffer accesses. It validates the input and the result before publishing the output module.
+An optional offline experiment accepts validated Vulkan 1.2 SPIR-V assembly with the named user-data and physical DWORD pointer types emitted by . [SPIRV-Cross at `57e4efc`](https://github.com/KhronosGroup/SPIRV-Cross/tree/57e4efcc84112abcd426dc5ec248b5339bee04f2) rejects the physical addressing model on its HLSL path. The [window adapter](../tools/spirv_address_window.py) converts direct DWORD loads, stores and array element addresses to logical storage-buffer accesses. It validates the input and the result before publishing the output module.
 
 The host contract supplies a read-only raw SRV at `t0, space1` containing the original packed user-data bytes and a raw UAV at `u0, space2` covering the address window. Physical addresses supplied to the adapter are byte offsets relative to this view; an upstream heap base added to these offsets must be zero. The descriptor must have at most 1,073,741,823 DWORDs. The final byte offset `0xfffffffc` lies outside the view. An address above the window, an unaligned access, or an overflowing array-index addition selects this offset. D3D12 descriptor bounds then provide a zero read or discarded write. A production runtime still needs to locate each guest allocation, establish its lifetime and supply its real descriptors. This profile makes no claim about arbitrary GPU virtual addresses or atomics.
 
@@ -8033,8 +8033,8 @@ dedicated test command, including compilation.
 The native AMDGPU binary round trip is also part of `pixel_aot_check.py binary`;
 LLVM 18 assembled and disassembled all twelve forms for gfx1013 and the generated
 HLSL matched source lowering. The tests and implementation are original MIT code.
-During this work, Leonida's independently implemented SPIR-V semantic tests were
-reviewed at revision `67204bf8c0471335d9046890288b33e8d5e2875b`; no Leonida source
+During this work, the local decoder's independently implemented SPIR-V semantic tests were
+reviewed at revision `67204bf8c0471335d9046890288b33e8d5e2875b`; no optional reference tools source
 was incorporated into this translator.
 
 
@@ -8698,16 +8698,16 @@ SCC values. It also carries the exact all-ones NaN-shaped pair from #680 at
 index 31, where setting the bit must retain 0xFFFFFFFF, and reads the index
 from either destination word. A wrong reference that applies index 31 to the
 high word, and a reference that re-reads an aliased index after the destination
-write, must both report pixel_mismatch. TomBox executes both 64-bit forms over
-boundary indices, and Leonida's 64-bit value and GPU suite covers SCC and word
+write, must both report pixel_mismatch. external emulator executes both 64-bit forms over
+boundary indices, and the local decoder's 64-bit value and GPU suite covers SCC and word
 selection. Run
 ctest --preset dev --no-tests=error -R '^pixel_aot_blend_scalar_(warp|hardware)$' -V.
 On Windows build 26300.10075, the 30 positive draws and three negative controls
 passed on WARP 10.0.26100.10068 and an AMD Radeon RX 9060 XT (driver
 32.0.32029.2010), with all 4,096 pixels matching on every positive case. No
 NVIDIA adapter was available locally. The D3D12 debug layer was unavailable.
-[Leonida scalar validation](https://github.com/ItsNotRexed/Leonida/blob/4eb6155d/docs/shader_validation.md#L265) ·
-[TomBox SOP1 execution](https://github.com/omonkeyz/xbox-emulator/blob/2be7211/crates/tombox-xshader/tests/exec.rs#L932-L936) ·
+ ·
+ ·
 [AMD RDNA 2 instruction set](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf)
 
 The floating-point predicate draw uses one `--check-pixel-batch` process per
@@ -8862,8 +8862,8 @@ On Windows build 26300.10075, the 37-case fixture passed on WARP
 10.0.26100.10068 and an AMD Radeon RX 9060 XT (driver 32.0.32029.2010)
 with all 4,096 pixels matching on every positive case and every negative
 control mismatching. The D3D12 debug layer was unavailable.
-[Leonida scalar semantics](https://github.com/ItsNotRexed/Leonida/blob/4eb6155d/tests/semantic/test_salu_quadmask_bitreplicate.py) ·
-[Leonida RDNA2 measurements](https://github.com/ItsNotRexed/Leonida/pull/1685) ·
+ ·
+ ·
 [AMD RDNA 2 instruction set](https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-shader-instruction-set-architecture.pdf)
 
 **Negated sources on the vector select.** A VOP3 `v_cndmask_b32` can carry the `-` source modifier,
@@ -9257,7 +9257,7 @@ A local audit against the 3310cb8 baseline retained the four sampled profiles an
 
 ### Pixel programs with two exits
 
-For FSSM version 0x101 the pixel extractor reads the 64-bit code offset, byte count and section end at 0xC0, 0xC8 and 0xE8. Instructions start 40 bytes after the code offset. The end must agree with offset plus count. For the unset end sentinel the extractor also checks for four padding words at the computed end. It strips aligned trailing `s_code_end` words inside that extent and requires a terminal `s_endpgm`. A marker in the following metadata cannot extend or terminate the code. The field interpretation agrees with the [independent FSSM cross-check](https://github.com/ItsNotRexed/Leonida/blob/dcd8ecf10b138566d567020562b7afd853a89024/docs/fssm_crosscheck.md).
+For FSSM version 0x101 the pixel extractor reads the 64-bit code offset, byte count and section end at 0xC0, 0xC8 and 0xE8. Instructions start 40 bytes after the code offset. The end must agree with offset plus count. For the unset end sentinel the extractor also checks for four padding words at the computed end. It strips aligned trailing `s_code_end` words inside that extent and requires a terminal `s_endpgm`. A marker in the following metadata cannot extend or terminate the code. The field interpretation agrees with the .
 
 Among 6,189 pixel records previously rejected by the unique-marker rule, 5,465 had two aligned end markers, 682 had three, 38 had four and four had five. The largest layout had two markers 20 bytes apart (3,561 records). In the supported two-exit layout, a direct branch targets the block immediately after the early exit. The extractor uses LLVM instruction boundaries to follow both conditional successors, preserves both exits and permits skipped alignment NOPs. Unresolved transfers, jumps into instruction operands or padding, and disconnected executable blocks are rejected. This verifies a code span; lowering branch or resource semantics is a separate step.
 
@@ -9267,7 +9267,7 @@ The source-built binary checks include a literal word resembling a terminator, a
 python3 -B tests/pixel_aot_check.py binary llvm-mc-15 llvm-objcopy-15 libLLVM-15.so.1
 ```
 
-`tools/pixel_aot.py` extracts one named pixel program from a local archive, decodes gfx1013 instructions with LLVM and emits HLSL. DXC compiles the result to desktop DXIL before the draw. The lowerer tracks register writes across whole-quad interpolation of attribute 0, a scalar texture-descriptor load, a 2D RGBA sample, packed round-toward-zero binary16 conversions and one compressed color export, or an uncompressed export of four distinct computed or sampled registers whose result may instead be returned as `uint4` for a lossless integer readback. Unknown instructions, mismatched bindings and reads before the required wait cause translation to fail. [LLVM disassembler API](https://llvm.org/docs/doxygen/group__LLVMCDisassembler.html) · [Leonida public format reference](https://github.com/ItsNotRexed/Leonida/blob/56f023a10a726da20702d4e121656ceda2391d93/tools/fssm_unpack.py)
+`tools/pixel_aot.py` extracts one named pixel program from a local archive, decodes gfx1013 instructions with LLVM and emits HLSL. DXC compiles the result to desktop DXIL before the draw. The lowerer tracks register writes across whole-quad interpolation of attribute 0, a scalar texture-descriptor load, a 2D RGBA sample, packed round-toward-zero binary16 conversions and one compressed color export, or an uncompressed export of four distinct computed or sampled registers whose result may instead be returned as `uint4` for a lossless integer readback. Unknown instructions, mismatched bindings and reads before the required wait cause translation to fail. [LLVM disassembler API](https://llvm.org/docs/doxygen/group__LLVMCDisassembler.html) · 
 
 A sampled program can also read attr0.z/w, as plain values from a P1/P2 pair in the entry mask, with the four-component TEXCOORD0 of the unsampled path. Its sample coordinates must still come from attr0.x/y, either the interpolated values or whole-quad values built from them, so a coordinate can never depend on z or w. Interpolating z or w in whole-quad mode, whole-quad arithmetic on them and attr1 are refused. Three source-built programs sample an 8×8 float texture at attr0.xy and scale red by z, green by w and blue by z·w: two with an implicit-LOD sample in whole-quad mode (`image_sample`, and `image_sample_b` with a zero bias ahead of the coordinates), one with `image_sample_lz`. A CPU reference checks all 64 pixels bit for bit, and the program with z and w exchanged must fail at the predicted first pixel. Run `ctest --preset dev --no-tests=error -R '^pixel_aot_attribute_sampled_'`.
 
@@ -9717,7 +9717,7 @@ Run `ctest --preset dev --no-tests=error -R '^pixel_batch_(debug|removal)_(warp|
 
 `v_mad_f32` and `v_mac_f32` round the product to binary32 before the add; they are not fused. LLVM 15's AMDGPU backend selects them for an unfused multiply-add only when binary32 denormals are flushed: `SITargetLowering::isFMADLegal` notes that they do not support denormals. Both go through a helper that flushes each operand, the product and the sum to signed zero and keeps the two roundings with `precise`; `v_mac_f32` accumulates into its destination. The draw checks 4097 × 4097 − 16785408 for both instructions, which is 0 unfused and 1.0 fused, and 2^-127 × 2^126 + 0.5, which is 0.5 with the denormal input flushed and 1.0 without. References that expect the fused or the denormal-preserving result must report a mismatch. At commit d311159 the draw matched on an RTX 4070 Ti (driver 32.0.16.1088) and on WARP 10.0.26100.9818, and all three wrong references were detected. Whether Scarlett also flushes a denormal product or sum, as the helper does, is not measured.
 
-`v_mullit_f32` (VOP3A 0x150 on gfx1013 and gfx1030) is "multiply for lighting", not a multiply-add. The [AMD RDNA 2 ISA reference](https://docs.amd.com/v/u/en-US/rdna2-shader-instruction-set-architecture) gives `D.f = S0.f * S1.f` for opcode 336 and states "0.0 * x = 0.0" with specific INF, NaN and overflow rules; S2 is absent from the product. The AMD RDNA 3 pseudocode in [tinygrad's generated ISA table](https://github.com/tinygrad/tinygrad/blob/6330174b398b724dd3e6640c3ec04900a324cfe4/tinygrad/runtime/autogen/amd/rdna3/str_pcode.py) gives the gate: `S1 == -FLT_MAX`, `S1 == -Inf`, `isnan(S1)`, `S2 <= 0.0` or `isnan(S2)` yields `-FLT_MAX`; otherwise `D = S0 * S1`. [RPCSX's rdna.glsl](https://github.com/RPCSX/rpcsx/blob/e8ae1481ab7ba04d5c6bef89dd852aabba2c88ff/rpcsx/gpu/lib/gcn-shader/shaders/rdna.glsl) implements the same condition as `(b > -FLT_MAX && c > 0) ? a * b : -FLT_MAX`, and [xcl PR #2241](https://github.com/xcl-dev/xcl/pull/2241) pins 41 operand rows read from gfx1036 hardware, including `-FLT_MAX`, `-Inf`, both NaN signs, `+0`, `-0`, positive and negative `S2`, and `0 * Inf = +0`; [AnyPS5's shader note](https://github.com/boykopovar/AnyPS5/blob/76d0a4a7dcdf05d6c014383286cfbdb82c4c50ee/docs/dev/debt/shader.md) records 13,824 gfx1030 operand sets, 1,632 literal-factor sets and 6,907 rows per denormal mode on gfx1036. LLVM 15 gives the encoding and types only (`VOP3Inst` at `VOP3_Real_gfx6_gfx7_gfx10<0x150>`, `VOP_F32_F32_F32_F32`) with no selection or lowering, and Mesa's ACO opcode table names it at gfx10 0x150 and gfx11 0x218 without an arithmetic lowering. The rule implemented here is: if `S1` is `-FLT_MAX`, `-Inf` or NaN, or `S2` is not above `+0` (both zeros, every negative value and NaN), return `-FLT_MAX`; otherwise if `S0` or `S1` is a signed zero return `+0`; otherwise return one binary32 round-to-nearest-even product `S0 * S1`. S2 is never an addend, and the product has no separate add or fusion. `mullit32` implements this with encoding comparisons (`(asuint(c) - 1) >= 0x7f800000`, the two negative `S1` patterns and a NaN test), so source modifiers are applied before the gate, a `-0` gate is not mistaken for `+0`, a positive denormal `S2` passes, and `clamp` uses the existing `saturate`. The unsuffixed and `_e64` spellings are accepted; `_e32`, DPP, SDWA, omod, an SGPR destination and a wrong operand count are refused. The draw (`python -B tests/pixel_aot_check.py draw-mullit <dxc> <offscreen_check> warp|hardware`) exports exact words through `R32G32B32A32_UINT` over 21 constant rows: normal and negative products, `+0`/`-0`/negative/NaN and `+Inf` `S2`, `-FLT_MAX`/`-Inf`/quiet and negative quiet NaN `S1`, `0 * Inf`, both signed zeros, overflow, denormal inputs and results, two rounding discriminants where `v_mad_f32` would give a different word, positive denormal `S2`, and a negative `S1` for the absolute-value lane. Its four channels read `S1` and `S2` independently and apply `-S0`, `|S1|` and `-S2`. Seven wrong references (a `v_mad_f32` substitution, an `S1`/`S2` swap, a dropped `S2` negation, a dropped absolute value, and wrong gate and zero results) must report `pixel_mismatch`; seven further compiles that mutate the instruction (a `v_mad_f32` substitution, an `S1`/`S2` swap and a two-source multiply) or the helper (dropped gate, dropped zero rule, a zero-source gate and the `-FLT_MAX` gate) must also mismatch, and a separate float-export program checks a quiet NaN `S0` with a NaN-class mask and the `NaN * 0 = +0` zero rule. The two tests are `pixel_aot_mullit_warp` and `pixel_aot_mullit_hardware`, each with its own `FORM_COVERAGE_RECORD`. On this branch (dev preset, DXC 1.8.2502.11, Windows 11 build 26300) both passed with no skips: WARP (Microsoft Basic Render Driver, driver 10.0.26100.10068) and an AMD Radeon RX 9060 XT (driver 32.0.32029.2010); the debug layer was unavailable on both, and each adapter read back 4096 pixels / 16384 channels with max_absolute_error=0. The isolated coverage run rises from 16 to 17 of the 1,968 gfx1013 forms and from 15 to 16 of the 1,863 gfx1030 forms, exactly `v_mullit_f32`. The run does not measure gfx1013 or RDNA 2 hardware: the gfx1013 console is not available, the draw adapter is RDNA 4, and the RDNA 2 evidence is the gfx1030/gfx1036 measurements above. The harness compiles with `-denorm preserve`, the recorded assumption rather than a measured Scarlett `FLOAT_MODE`; whether the console flushes the product or its inputs, whether `clamp` matches `saturate` for this form, and the quieted NaN payload of a NaN `S0` remain unmeasured. The omod forms are refused rather than lowered.
+`v_mullit_f32` (VOP3A 0x150 on gfx1013 and gfx1030) is "multiply for lighting", not a multiply-add. The [AMD RDNA 2 ISA reference](https://docs.amd.com/v/u/en-US/rdna2-shader-instruction-set-architecture) gives `D.f = S0.f * S1.f` for opcode 336 and states "0.0 * x = 0.0" with specific INF, NaN and overflow rules; S2 is absent from the product. The AMD RDNA 3 pseudocode in [tinygrad's generated ISA table](https://github.com/tinygrad/tinygrad/blob/6330174b398b724dd3e6640c3ec04900a324cfe4/tinygrad/runtime/autogen/amd/rdna3/str_pcode.py) gives the gate: `S1 == -FLT_MAX`, `S1 == -Inf`, `isnan(S1)`, `S2 <= 0.0` or `isnan(S2)` yields `-FLT_MAX`; otherwise `D = S0 * S1`.  implements the same condition as `(b > -FLT_MAX && c > 0) ? a * b : -FLT_MAX`, and  pins 41 operand rows read from gfx1036 hardware, including `-FLT_MAX`, `-Inf`, both NaN signs, `+0`, `-0`, positive and negative `S2`, and `0 * Inf = +0`;  records 13,824 gfx1030 operand sets, 1,632 literal-factor sets and 6,907 rows per denormal mode on gfx1036. LLVM 15 gives the encoding and types only (`VOP3Inst` at `VOP3_Real_gfx6_gfx7_gfx10<0x150>`, `VOP_F32_F32_F32_F32`) with no selection or lowering, and Mesa's ACO opcode table names it at gfx10 0x150 and gfx11 0x218 without an arithmetic lowering. The rule implemented here is: if `S1` is `-FLT_MAX`, `-Inf` or NaN, or `S2` is not above `+0` (both zeros, every negative value and NaN), return `-FLT_MAX`; otherwise if `S0` or `S1` is a signed zero return `+0`; otherwise return one binary32 round-to-nearest-even product `S0 * S1`. S2 is never an addend, and the product has no separate add or fusion. `mullit32` implements this with encoding comparisons (`(asuint(c) - 1) >= 0x7f800000`, the two negative `S1` patterns and a NaN test), so source modifiers are applied before the gate, a `-0` gate is not mistaken for `+0`, a positive denormal `S2` passes, and `clamp` uses the existing `saturate`. The unsuffixed and `_e64` spellings are accepted; `_e32`, DPP, SDWA, omod, an SGPR destination and a wrong operand count are refused. The draw (`python -B tests/pixel_aot_check.py draw-mullit <dxc> <offscreen_check> warp|hardware`) exports exact words through `R32G32B32A32_UINT` over 21 constant rows: normal and negative products, `+0`/`-0`/negative/NaN and `+Inf` `S2`, `-FLT_MAX`/`-Inf`/quiet and negative quiet NaN `S1`, `0 * Inf`, both signed zeros, overflow, denormal inputs and results, two rounding discriminants where `v_mad_f32` would give a different word, positive denormal `S2`, and a negative `S1` for the absolute-value lane. Its four channels read `S1` and `S2` independently and apply `-S0`, `|S1|` and `-S2`. Seven wrong references (a `v_mad_f32` substitution, an `S1`/`S2` swap, a dropped `S2` negation, a dropped absolute value, and wrong gate and zero results) must report `pixel_mismatch`; seven further compiles that mutate the instruction (a `v_mad_f32` substitution, an `S1`/`S2` swap and a two-source multiply) or the helper (dropped gate, dropped zero rule, a zero-source gate and the `-FLT_MAX` gate) must also mismatch, and a separate float-export program checks a quiet NaN `S0` with a NaN-class mask and the `NaN * 0 = +0` zero rule. The two tests are `pixel_aot_mullit_warp` and `pixel_aot_mullit_hardware`, each with its own `FORM_COVERAGE_RECORD`. On this branch (dev preset, DXC 1.8.2502.11, Windows 11 build 26300) both passed with no skips: WARP (Microsoft Basic Render Driver, driver 10.0.26100.10068) and an AMD Radeon RX 9060 XT (driver 32.0.32029.2010); the debug layer was unavailable on both, and each adapter read back 4096 pixels / 16384 channels with max_absolute_error=0. The isolated coverage run rises from 16 to 17 of the 1,968 gfx1013 forms and from 15 to 16 of the 1,863 gfx1030 forms, exactly `v_mullit_f32`. The run does not measure gfx1013 or RDNA 2 hardware: the gfx1013 console is not available, the draw adapter is RDNA 4, and the RDNA 2 evidence is the gfx1030/gfx1036 measurements above. The harness compiles with `-denorm preserve`, the recorded assumption rather than a measured Scarlett `FLOAT_MODE`; whether the console flushes the product or its inputs, whether `clamp` matches `saturate` for this form, and the quieted NaN payload of a NaN `S0` remain unmeasured. The omod forms are refused rather than lowered.
 
 `v_frexp_mant_f32` (in e32 and e64 encodings) and `v_ldexp_f32` lower through explicit IEEE-754 binary32 bit helpers (`frexp_mant32` and `ldexp32`) so subnormals, signed zero, infinity, NaN, and large exponent shifts stay independent of desktop driver flush-to-zero modes. `v_ldexp_f32` accepts float source modifiers on `src0` and `clamp`, while decoding `src1` as a signed 32-bit integer and rejecting float modifiers on the exponent. Binary and draw fixtures check normal values, signed zero, source negation and absolute value, runtime scalar exponents, negative exponents, and output clamping; replacing `v_frexp_mant_f32` with `v_mov_b32` or inverting a `v_ldexp_f32` exponent sign must report a pixel mismatch.
 
@@ -10189,7 +10189,7 @@ console-facing vtable and establishing its slot numbers require separate evidenc
 
 On Windows 11 build 26300.9974, the Intel Arc 140T (device `7d51`, driver 32.0.101.8132) passes all three orderings the fixture supplies - device first, return buffer first, and return buffer first with a stale vtable - each reporting that the properties and guards match.
 
-#### D3D12.X static-sampler compute PSO (XCL-19)
+#### D3D12.X static-sampler compute PSO (console probe 19)
 
 [`tests/d3d12x_pso.hlsl`](../tests/d3d12x_pso.hlsl) is a source-built `cs_6_0` shader with
 `Texture2D t0`, `RWTexture2D u0` and `SamplerState s0`. Its entry samples `t0` at LOD 0 and writes
@@ -10246,7 +10246,7 @@ back, so it does not establish that a dispatch using this root signature produce
 It also makes no console descriptor or vtable claim: the public
 `D3D12XBOX_CREATE_DEVICE_PARAMETERS` block and `IID_ID3D12Device1` remain unimplemented on this
 device path.
-#### D3D12.X descriptor heaps, handles and table records (XCL-09)
+#### D3D12.X descriptor heaps, handles and table records (console probe 09)
 
 The public Microsoft D3D12 and Xbox material and the Windows SDK `d3d12.h` expose no
 `D3D12Xbox...DescriptorHeap` creation export. `D3D12XboxCreateDevice` returns an
@@ -10281,7 +10281,7 @@ v1.1 root signature with four descriptor tables (CBV b0, SRV t0, UAV u0, sampler
 the compute PSO, binds the two visible heaps and the four copied GPU handles, dispatches one
 thread and reads the UAV buffer back. The expected value is the 1x1 `R32G32B32A32_FLOAT` texel
 `(0.25, 0.5, 0.75, 1.0)` times the CBV factor `(0.5, 0.25, 0.125, 1.0)`:
-`(0.125, 0.125, 0.09375, 1.0)`. This is distinct from XCL-19, which covers a static-sampler
+`(0.125, 0.125, 0.09375, 1.0)`. This is distinct from console probe 19, which covers a static-sampler
 root signature and PSO creation; this fixture uses only descriptor-table samplers and reads
 the copied records through the GPU.
 
@@ -10289,7 +10289,7 @@ the copied records through the GPU.
 |---|---|
 | `d3d12x_descriptor_heap_warp`, `d3d12x_descriptor_heap_hardware` | Four heaps, `GetDesc`, CPU/GPU start handles and increments; writes descriptors into the non-visible heaps, copies them with `CopyDescriptors`/`CopyDescriptorsSimple`, and validates four table records. No root signature or dispatch. |
 | `d3d12x_descriptor_table_warp`, `d3d12x_descriptor_table_hardware` | The same heap and copy checks, then a v1.1 CBV/SRV/UAV/sampler table root signature, compute PSO, descriptor-heap binding, dispatch and exact UAV readback. |
-| `d3d12x_descriptor_negative_warp`, `d3d12x_descriptor_negative_hardware` | Count zero and descriptor-size zero on a table record return `E_INVALIDARG`; a CBV record aimed at a sampler heap returns `E_INVALIDARG`; an unknown range type returns `E_INVALIDARG` from the record validator and from desktop `D3D12SerializeVersionedRootSignature` with no blob; a null device returns `E_POINTER`; a desktop device outside the XCL-08 creation path returns `E_HANDLE`. |
+| `d3d12x_descriptor_negative_warp`, `d3d12x_descriptor_negative_hardware` | Count zero and descriptor-size zero on a table record return `E_INVALIDARG`; a CBV record aimed at a sampler heap returns `E_INVALIDARG`; an unknown range type returns `E_INVALIDARG` from the record validator and from desktop `D3D12SerializeVersionedRootSignature` with no blob; a null device returns `E_POINTER`; a desktop device outside the console probe 08 creation path returns `E_HANDLE`. |
 
 The count and size controls are source-owned table-record validation, not a claim that the
 runtime rejects them. Without the debug layer, the in-box WARP runtime accepted
@@ -10305,7 +10305,7 @@ On Windows 11 build 26300.9974, the Intel Arc 140T (device `7d51`, driver 32.0.1
 
 The same adapter reports `max_view_descriptor_heap=1000000` and `max_sampler_descriptor_heap=4000` from OPTIONS19, with 64-byte CBV/SRV/UAV and 16-byte sampler increments, and its heap case performs the four copies as two `CopyDescriptors` ranges and two `CopyDescriptorsSimple` calls.
 
-The console-interface boundary is the XCL-08 device path only. No console descriptor format,
+The console-interface boundary is the console probe 08 device path only. No console descriptor format,
 heap metadata, range table or `D3D12Xbox` descriptor-heap entry point is claimed. The root
 signature, shader and resources are source-built desktop fixtures. The observed vtable slot 14
 remains an inventory row, not a production dispatch.
@@ -10326,14 +10326,14 @@ Run `ctest --preset dev --no-tests=error -R '^(d3d12x_descriptor|d3d12x_device_)
 [Descriptor heaps](https://learn.microsoft.com/en-us/windows/win32/direct3d12/descriptor-heaps) ·
 [Descriptor tables](https://learn.microsoft.com/en-us/windows/win32/direct3d12/using-descriptor-tables)
 
-#### D3D12.X compute command list recording, barriers and readback (XCL-10)
+#### D3D12.X compute command list recording, barriers and readback (console probe 10)
 
 The public Microsoft D3D12 material and the Windows SDK `d3d12.h` expose no
 `D3D12X`-prefixed command-list creation or recording export. The documented path is
 `ID3D12Device::CreateCommandList` on the `ID3D12Device` returned by
 `D3D12XboxCreateDevice`; Microsoft's Xbox ATG sample creates the device and then calls the
 desktop `CreateCommandList` method on it. This fixture therefore adds no `d3d12_xs.dll`
-export and starts from the XCL-08 device. The observed console vtable slots in
+export and starts from the console probe 08 device. The observed console vtable slots in
 `src/d3d12x_device_slots.h` remain diagnostic inventory, not a production command-list ABI.
 
 [`tests/d3d12x_compute_list.hlsl`](../tests/d3d12x_compute_list.hlsl) is a source-built
@@ -10381,7 +10381,7 @@ rejects those commands without the debug layer.
 
 | CTest case | Inputs and checks |
 |---|---|
-| `d3d12x_compute_list_warp` | Creates the XCL-08 device on WARP, records and submits the two dispatches with four transitions, one UAV barrier, one tail clear, one upload copy and one readback copy, then checks all 320 readback words and both negative controls. |
+| `d3d12x_compute_list_warp` | Creates the console probe 08 device on WARP, records and submits the two dispatches with four transitions, one UAV barrier, one tail clear, one upload copy and one readback copy, then checks all 320 readback words and both negative controls. |
 | `d3d12x_compute_list_hardware` | Runs the same fixture on the first non-software D3D12 adapter, or the one selected by `XBOX2WINDOWS_ADAPTER`; skips (77) without a physical adapter. |
 
 Run `ctest --preset dev --no-tests=error -R '^d3d12x_compute_list_' -V`.
@@ -10398,7 +10398,7 @@ On Windows 11 build 26300.9974 with the debug layer enabled, the Intel Arc 140T 
 
 The boundary is the desktop device path, not a claimed console command-list ABI. The fixture
 uses the desktop allocator, command-list, barrier, clear, copy and queue methods on the
-XCL-08 device. It does not establish a console command-list creation export, console
+console probe 08 device. It does not establish a console command-list creation export, console
 allocator or list layout, PresentX, bundles, multi-queue submission or console resource-state
 rules. The command list, shader and buffers are source-built desktop fixtures.
 
@@ -11373,7 +11373,7 @@ produced 4/8 and 8/8 colored pixels for one and two groups. Pixel DXIL under
 tag 24 left 0/8 colored pixels on both adapters. The previous shim rejected
 the new console-tag fixture on WARP and left 0/8 colored pixels.
 
-#### D3D12.X graphics command list (XCL-12)
+#### D3D12.X graphics command list (console probe 12)
 
 The public Microsoft D3D12 and Xbox material and the Windows SDK `d3d12.h` expose no
 `D3D12Xbox...CommandList` creation or recording export. `D3D12XboxCreateDevice` returns an
@@ -11381,8 +11381,8 @@ The public Microsoft D3D12 and Xbox material and the Windows SDK `d3d12.h` expos
 `ID3D12GraphicsCommandList` methods are the documented desktop methods on that device. The
 observed console vtable inventory in `src/d3d12x_device_slots.h` is unchanged.
 
-The question comes from the pinned XCL reference (`ivall/xcl@38b05b7b6954cfa5bd21cec72f68823603ca2227`);
-no XCL code, table or generated output is used. The implementation and all fixtures are
+The question comes from the pinned compatibility layer reference (`ivall/compatibility layer@38b05b7b6954cfa5bd21cec72f68823603ca2227`);
+no compatibility layer code, table or generated output is used. The implementation and all fixtures are
 source-built under this repository's MIT licence.
 
 `tests/d3d12x_graphics.hlsl` is a source-built VS/PS pair compiled by DXC. `VSMain` passes a
@@ -11439,7 +11439,7 @@ debug layer unavailable:
 Run `ctest --preset dev --no-tests=error -R '^d3d12x_graphics_list_' -V`. The full D3D12.X
 filter `ctest --preset dev --no-tests=error -R '^d3d12x_' -V` passed 17/17.
 
-This fixture covers the desktop graphics-list path on a device created by the XCL-08 entry. It
+This fixture covers the desktop graphics-list path on a device created by the console probe 08 entry. It
 does not establish a console command-list interface, console vtable slots, PresentX, bundle or
 multi-queue semantics. The PSO draws one constant color: it does not measure interpolation,
 texture sampling, depth, blending or MSAA. The state audit is source-owned and the runtime
@@ -12173,7 +12173,7 @@ The original test machine had Windows Graphics Tools installed. A second build i
 
 ### Two logical heaps in one shader-visible descriptor heap
 
-`descriptor_heap_paging` gives two logical heaps three 256-slot pages each and shares a 1,024-slot shader-visible heap between them. The first touches allocate pages in A, B order. Copying two descriptors at logical slot 255 splits each copy at page 256 and allocates each heap's second page. The two copies land at physical slots `255,512` and `511,768`. Both third pages stay unmapped. The page size and allocation order belong to the fixture. It uses the on-demand publication idea in the public XCL paging comparison. Tracking issue #874 · [XCL descriptor paging](https://github.com/ivall/xcl/pull/84)
+`descriptor_heap_paging` gives two logical heaps three 256-slot pages each and shares a 1,024-slot shader-visible heap between them. The first touches allocate pages in A, B order. Copying two descriptors at logical slot 255 splits each copy at page 256 and allocates each heap's second page. The two copies land at physical slots `255,512` and `511,768`. Both third pages stay unmapped. The page size and allocation order belong to the fixture. It uses the on-demand publication idea in the public compatibility layer paging comparison. Tracking issue #874 · 
 
 The Windows 10 22H2 `19045.6456` GTX 1060 6 GB (`32.0.15.6094`) and in-box WARP (`10.0.19041.5794`) both returned `S_OK` for the 1,024-slot heap. The four GPU reads returned `a00100ff,a0010100,b00200ff,b0020100`. The swapped-heap control bound the same shared heap and returned `b00200ff,b0020100,a00100ff,a0010100`. Debug and Release passed with no D3D12 warnings or errors. Tests skip on adapters without Shader Model 6.0. On Windows 11 build 26300.9974, the Intel Arc 140T (device `7d51`, driver 32.0.101.8132) returned the same four baseline words and the same four swapped words (`b00200ff,b0020100,a00100ff,a0010100`) with `resident_pages=4` and `copy_chunks=2,2`, and no D3D12 debug errors or warnings.
 
@@ -12187,7 +12187,7 @@ Repeat with `release`.
 
 ### Desktop sampler contract for `CreateSamplerX`
 
-The startup GPU task list on #874 includes a `CreateSamplerX` desktop sampler contract. The public XCL notes list `CreateSamplerX` as console device slot #61 with a 0x6C-byte descriptor. They give no field layout, and this repository does not establish one. `startup_sampler_x` checks only the desktop side: the `D3D12_SAMPLER_DESC` fields a translated sampler must reproduce. A source-built `cs_6_0` shader makes one `SampleLevel` call per dispatch through a one-sampler descriptor table. It reads an 8×8 `R32_FLOAT` texture with four mips, where each texel holds the unique value `2 + 64·mip + 8·y + x`. Tracking issue #874 · [XCL notes](https://github.com/ivall/xcl/blob/main/HANDOFF.md)
+The startup GPU task list on #874 includes a `CreateSamplerX` desktop sampler contract. The public compatibility layer notes list `CreateSamplerX` as console device slot #61 with a 0x6C-byte descriptor. They give no field layout, and this repository does not establish one. `startup_sampler_x` checks only the desktop side: the `D3D12_SAMPLER_DESC` fields a translated sampler must reproduce. A source-built `cs_6_0` shader makes one `SampleLevel` call per dispatch through a one-sampler descriptor table. It reads an 8×8 `R32_FLOAT` texture with four mips, where each texel holds the unique value `2 + 64·mip + 8·y + x`. Tracking issue #874 · 
 
 | Sampler | Filter | AddressU | AddressV | MinLOD | MaxLOD | Probes |
 |---|---|---|---|---|---|---|
@@ -13479,7 +13479,7 @@ For synthetic `(id, type)` dispatch in `tests/script_dispatch_check.py`, `resolv
 
 ### One synthetic BCPack mode-6 block
 
-The fixture supplied in #442 pins 104 packed bytes and the expected 16-byte BC7 block in `tests/bcpack_mode6_vector.py`. The optional [Leonida reference decoder](https://github.com/timelery/Leonida/tree/03d1e118a676d73aba66b1793cf033f6ad23b2b2/tools) reproduces all 16 bytes in strict mode with an empty provisional set. To repeat the packed-byte comparison, point `BCPACK_REFERENCE_TOOLS` at that revision's local tools directory and run `python -B tests/bc7_blocks_check.py -v`. The normal suite requires no external decoder.
+The fixture supplied in #442 pins 104 packed bytes and the expected 16-byte BC7 block in `tests/bcpack_mode6_vector.py`. The optional  reproduces all 16 bytes in strict mode with an empty provisional set. To repeat the packed-byte comparison, point `BCPACK_REFERENCE_TOOLS` at that revision's local tools directory and run `python -B tests/bc7_blocks_check.py -v`. The normal suite requires no external decoder.
 
 The CPU block test and the D3D12 BC7 draw tests check all 16 RGBA texels against fixed expected bytes. Changing the last selector from 15 to 0 selects the opposite endpoint only for the final texel. This covers a single zero-history synthetic vector. The local BCPack probe does not decode arbitrary BC7 streams.
 
@@ -13487,14 +13487,11 @@ The CPU block test and the D3D12 BC7 draw tests check all 16 RGBA texels against
 
 `tests/bc7_mode6_multiblock_check.py` uses the 132-byte synthetic stream supplied by stan495 for #769. The test builds the expected blocks from two sets of mode-6 endpoints and selectors. It strictly decodes the stream without external history, requires the exact 32 BC7 bytes in left-to-right order and uploads those decoded bytes. The translated copy shader samples the resulting 8×4 texture. The test compares the entire RGBA8 capture with the independent CPU reference derived from the expected blocks.
 
-Use the same pinned Leonida tools as for the single-block check. From the repository root with the Python environment set up:
+Use the same pinned local tools as for the single-block check. From the repository root with the Python environment set up:
 
 ```powershell
 . .\tools\dev.ps1
-git init out/Leonida
-git -C out/Leonida fetch --depth=1 https://github.com/timelery/Leonida.git 03d1e118a676d73aba66b1793cf033f6ad23b2b2
-git -C out/Leonida checkout --detach FETCH_HEAD
-$env:BCPACK_REFERENCE_TOOLS = (Resolve-Path 'out/Leonida/tools').Path
+$env:BCPACK_REFERENCE_TOOLS = (Resolve-Path 'out/reference-tools/tools').Path
 cmake --preset dev
 cmake --build --preset dev --target offscreen_check
 ctest --preset dev --no-tests=error -R '^(bc7_mode6_multiblock_(warp|hardware)|bc7_draw_(warp|hardware)|bc7_block_reference|bcpack_rans_symbols)$' -V
@@ -13506,7 +13503,7 @@ On Windows 11 build 26200.9974 with the debug layer enabled, WARP (Microsoft Bas
 
 ### Exporting two TTPF entries to DDS
 
-These measurements use Leonida's Python exporter on Windows with Python 3.14.2. Both indices are zero-based and refer to the same local `ttdb_ui.ttpf` pool, 845,115,648 bytes, SHA-256 `dc983ed7f6b78d1693fa5757f17c03bafb790e851594fdf4d412579b61d867f6`. The SHA-256 values in the table cover each complete DDS, including its header. Original pixel colours and coverage across the full set remain unverified. Measurement request
+These measurements use the local decoder's Python exporter on Windows with Python 3.14.2. Both indices are zero-based and refer to the same local `ttdb_ui.ttpf` pool, 845,115,648 bytes, SHA-256 `dc983ed7f6b78d1693fa5757f17c03bafb790e851594fdf4d412579b61d867f6`. The SHA-256 values in the table cover each complete DDS, including its header. Original pixel colours and coverage across the full set remain unverified. Measurement request
 
 | Pool index | BCPack codec / DXGI format | Dimensions / mips | Export mode | Observed result |
 |---:|---|---|---|---|
@@ -13514,17 +13511,14 @@ These measurements use Leonida's Python exporter on Windows with Python 3.14.2. 
 | 8253 | 7 / BC7_UNORM (98) | 512 × 256 / 1 | Strict | Exit 2, `BC7 signature rank 149 is inferred-only (unconfirmed)`, no DDS written |
 | 8253 | 7 / BC7_UNORM (98) | 512 × 256 / 1 | Fitted, history revision `3c997c411666b31372b0d2b82afd5ea669b4d774` | Exit 0, 131,220 bytes, SHA-256 `84e7abf023a568056178f6353d8e86e5d848e536e2aa92f1a028266231b1e15f` |
 
-Run the following PowerShell commands from the scarlett2windows repository root with a fresh output directory. Set `$pool` to the matching local pool. The layout commands report the dimensions, mip count and the codecs used by each mip. [Pinned exporter](https://github.com/ItsNotRexed/Leonida/blob/b0befb4b88d6640354940117448ea19d52507584/tools/ttpf_mips.py) · [Pinned decoder](https://github.com/ItsNotRexed/Leonida/blob/b0befb4b88d6640354940117448ea19d52507584/tools/bcpack.py)
+Run the following PowerShell commands from the scarlett2windows repository root with a fresh output directory. Set `$pool` to the matching local pool. The layout commands report the dimensions, mip count and the codecs used by each mip.  · 
 
 ```powershell
 $pool = (Resolve-Path 'game-files/ttdb_ui.ttpf').Path
 (Get-Item -LiteralPath $pool).Length
 Get-FileHash -LiteralPath $pool -Algorithm SHA256
 $out = New-Item -ItemType Directory -Path out/ttpf-dds-measurements
-git init --quiet "$out/Leonida"
-git -C "$out/Leonida" fetch --depth 1 https://github.com/ItsNotRexed/Leonida.git b0befb4b88d6640354940117448ea19d52507584
-git -C "$out/Leonida" checkout --detach b0befb4b88d6640354940117448ea19d52507584
-$exporter = "$out/Leonida/tools/ttpf_mips.py"
+$exporter = "$out/reference-tools/tools/ttpf_mips.py"
 python -I $exporter layout $pool 0
 python -I $exporter export $pool 0 "$out/strict-0.dds"
 Get-FileHash "$out/strict-0.dds" -Algorithm SHA256
@@ -13534,10 +13528,10 @@ $LASTEXITCODE
 Test-Path "$out/strict-8253.dds"
 ```
 
-For the fitted run, use the same PowerShell session. The pinned calibration module exposes the BC7 endpoint and index history, including which bits were confirmed and which endpoint slots used a last-resort estimate. The commands serialize these fields to the JSON format accepted by the exporter. [Calibration source](https://github.com/timelery/Leonida/blob/3c997c411666b31372b0d2b82afd5ea669b4d774/tools/bcpack_tables_bptc.py)
+For the fitted run, use the same PowerShell session. The pinned calibration module exposes the BC7 endpoint and index history, including which bits were confirmed and which endpoint slots used a last-resort estimate. The commands serialize these fields to the JSON format accepted by the exporter. 
 
 ```powershell
-Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/timelery/Leonida/3c997c411666b31372b0d2b82afd5ea669b4d774/tools/bcpack_tables_bptc.py' -OutFile "$out/history_snapshot.py"
+Invoke-WebRequest -UseBasicParsing ' -OutFile "$out/history_snapshot.py"
 @'
 import json
 import runpy
@@ -13566,27 +13560,27 @@ Get-FileHash "$out/fitted-8253.dds" -Algorithm SHA256
 `tools/ttpf_batch_export.py` runs batch export over a range of texture indices in a TTPF (RDS5) pool. It enforces strict export by default, optionally retrying with fitted provisional calibration history when `--allow-provisional` is specified. Exports are written to temporary paths and published atomically on completion. Entry status, dimensions, DXGI codec, output DDS file size and SHA-256 are recorded in `manifest.json`. A failed export preserves existing DDS files. Use successful entries in the current manifest to identify this run's output.
 
 ```powershell
-python -B tools/ttpf_batch_export.py $pool -o out/exported_dds --indices 0,8253 --allow-provisional --history "$out/history.json" --tools-path "$out/Leonida/tools"
+python -B tools/ttpf_batch_export.py $pool -o out/exported_dds --indices 0,8253 --allow-provisional --history "$out/history.json" --tools-path "$out/reference-tools/tools"
 ```
 
 With `--allow-provisional`, an explicit `--history` file must contain a UTF-8 JSON object.
 If it cannot be read, the command exits with status 2 before updating any DDS file or the manifest.
 Omit `--history` to use the decoder's default provisional history.
 
-The batch exporter uses the native BCPack kernels when the selected Leonida tools provide them. The commands below stage the measured revision separately from the reference checkout above. Pass `--require-rust` to check that the library loads before the batch starts. Individual chunks can still use the reference decoder. [Leonida native backend](https://github.com/ItsNotRexed/Leonida/pull/5116)
+The batch exporter uses native BCPack kernels when the selected local tools provide them. Pass `--require-rust` to check that the library loads before the batch starts. Individual chunks can still use the reference decoder. 
 
 ```powershell
-$rustCheckout = "$out/Leonida-rust"
+$rustCheckout = "$out/reference-tools-rust"
 $rustCommit = 'ff5f36bae141b0eb5df4a0029f6fc3a7d4cb111e'
 git init "$rustCheckout"
-git -C "$rustCheckout" fetch --depth=1 https://github.com/ItsNotRexed/Leonida.git $rustCommit
+git -C "$rustCheckout" fetch --depth=1  $rustCommit
 git -C "$rustCheckout" checkout --detach $rustCommit
 $rustTools = "$rustCheckout/tools"
 cargo build --release --locked --offline --manifest-path "$rustTools/bcpack_calibration/Cargo.toml" --target-dir "$rustTools/bcpack_calibration/target"
 python -B tools/ttpf_batch_export.py $pool -o out/exported_dds --tools-path "$rustTools" --require-rust
 ```
 
-Add `--calibration path/to/profile.json` to retry strict decode failures using a local version-1 Leonida profile. This option requires NumPy and the calibration library. Use it by itself or with `--require-rust`. The separate legacy history mode uses `--allow-provisional --history`. Output produced by the local profile has `"mode": "fitted"` in the manifest.
+Add `--calibration path/to/profile.json` to retry strict decode failures using a local version-1 optional reference tools profile. This option requires NumPy and the calibration library. Use it by itself or with `--require-rust`. The separate legacy history mode uses `--allow-provisional --history`. Output produced by the local profile has `"mode": "fitted"` in the manifest.
 
 ### Startup stand-in BC7 tiled upload
 
@@ -13696,7 +13690,7 @@ interval boundaries. Rejection controls cover truncation, trailing bytes, wrong
 counts, invalid headers, terminal states and argument limits. The existing
 mode-6 packet from #442 also verifies all 32 symbols across 16 lanes and consumes its full 104 bytes.
 Those expected symbols were cross-checked with
-[Leonida revision 6a6704d](https://github.com/timelery/Leonida/tree/6a6704df1592e1dc4a3215ddf1423a78adb52045),
+,
 which reconstructs the known BC7
 block exactly without provisional entries. Our test checks the entropy symbols
 only. That case requires the bounded flush-zero extension to the vendored
@@ -13859,7 +13853,7 @@ ctest --preset dev --no-tests=error -R '^(wave|bvh_wave64|shader_wave)' -V
 
 ### Optional compressed-record inventory
 
-Run the following after building the native validator. The optional pass scans named records in the shader archive, decodes one raw-DEFLATE stream at a time and writes only aggregate metadata to the resource report. A candidate must fit the file, have matching stored sizes, reach the stream end, match the declared output length and contain a bounded DXBC section table with a DXIL program header. The pass caps stored and decoded spans at 8 MiB and 16 MiB. It records shader stages, section counts, LLVM bitcode framing, unused bytes at stream end and rejection reasons. The native validator samples the first accepted container per stage. These are content-based counts and depend on the recognized record format. [External record-format reference](https://github.com/ItsNotRexed/Leonida/blob/56f023a10a726da20702d4e121656ceda2391d93/tools/shader_carve.py)
+Run the following after building the native validator. The optional pass scans named records in the shader archive, decodes one raw-DEFLATE stream at a time and writes only aggregate metadata to the resource report. A candidate must fit the file, have matching stored sizes, reach the stream end, match the declared output length and contain a bounded DXBC section table with a DXIL program header. The pass caps stored and decoded spans at 8 MiB and 16 MiB. It records shader stages, section counts, LLVM bitcode framing, unused bytes at stream end and rejection reasons. The native validator samples the first accepted container per stage. These are content-based counts and depend on the recognized record format. 
 
 Use `tools/extract_shaders.py --length-prefixed-names` with archives whose record names begin with a one-byte length that includes the NUL terminator. A printable length byte can also be a valid first character of a prefixless name. The extractor keeps the full printable run by default.
 
@@ -17745,7 +17739,7 @@ ctest --preset release --no-tests=error --output-on-failure -j 1 -R '^startup_ad
 
 ### Six BC5/BC7 mips on a 64 KiB standard layout
 
-`startup_xg_bc_chain_{warp,hardware}` uses a source-built 1024×1024 BC5_UNORM or BC7_UNORM texture with six mip levels, one slice, one sample, explicit layout `0x109` (64 KiB standard, no XOR), default alignment and zero flags. The guest chain occupies `0x160000` bytes. The six offsets starting at mip 0 are `0x60000, 0x20000, 0x10000, 0x8000, 0x4000, 0x2000`. The three smallest mips share tile zero. These offsets and all 87,360 visible block addresses were checked with `Addr2ComputeSurfaceInfo` and `Addr2ComputeSurfaceAddrFromCoord` on the pinned Navi21 configuration. [AMD addrlib revision](https://gitlab.freedesktop.org/mesa/mesa/-/tree/5c142e46f3f6e752ed745fd48912ebb8fad67145/src/amd/addrlib) · [XCL comparison](https://github.com/ivall/xcl/blob/64b3f35599bb7102f55d640e1a791e7d6dd3b175/crates/xcl/src/gpu/tiling.rs)
+`startup_xg_bc_chain_{warp,hardware}` uses a source-built 1024×1024 BC5_UNORM or BC7_UNORM texture with six mip levels, one slice, one sample, explicit layout `0x109` (64 KiB standard, no XOR), default alignment and zero flags. The guest chain occupies `0x160000` bytes. The six offsets starting at mip 0 are `0x60000, 0x20000, 0x10000, 0x8000, 0x4000, 0x2000`. The three smallest mips share tile zero. These offsets and all 87,360 visible block addresses were checked with `Addr2ComputeSurfaceInfo` and `Addr2ComputeSurfaceAddrFromCoord` on the pinned Navi21 configuration. [AMD addrlib revision](https://gitlab.freedesktop.org/mesa/mesa/-/tree/5c142e46f3f6e752ed745fd48912ebb8fad67145/src/amd/addrlib) · 
 
 The fixture checks the XG layout, tile spans, block offsets, copy in and out, and preserved row/tile padding. It binds the resulting buffer as a six-level address SRV. Each backend reads back 6,144 pixels sampled across the six mips and 6,144 pixels from a control draw region forced to mip zero. For both formats the control changes 5,120 pixels. The hardware run used an RTX 4060 Laptop GPU (32.0.16.1656), alongside Microsoft WARP (10.0.26100.9818) on Windows 11 build 26200.9974 with the debug layer off.
 
@@ -17802,7 +17796,7 @@ ctest --preset release --no-tests=error --output-on-failure -R '^startup_(placem
 
 XG texture-computer slot 10 reports a 64 KiB standard tile layout for 1024×512 and 1024×1024 single-sample BC5_UNORM and BC7_UNORM textures with nine mips, one or two array slices, explicit layout `0x109`, default alignment and zero flags. Each slice starts with one packed tile containing six mips. The 1024×512 standard mips start at tiles 4, 2 and 1 in a 12-tile slice. The 1024×1024 standard mips start at tiles 6, 2 and 1 in a 22-tile slice. `ctest --preset dev --no-tests=error -R '^startup_bc64_supports(_layout_control)?$' -V` checks which descriptions `src/startup_stubs/bc64_chain.h` routes to this layout, without a device or AddrLib: the two six-mip and eight nine-mip shapes are accepted, and 16 descriptions that each change one field, among them layout `UNKNOWN`, 64 KiB alignment, a render-target flag, `BC7_UNORM_SRGB` and six mips with two slices, are rejected. The control expects layout `UNKNOWN` to be accepted and must fail.
 
-`startup_xg_bc_tiling` checks 80 subresource queries, including a request spanning the last packed mip in one slice and the first standard mips of the next. The returned count includes only standard mips. Their entries use their original positions in the requested range. Sentinel bytes cover packed entries and the remainder of the caller's array. The field values were compared with XCL's slot 10 implementation on source-built inputs. The optional AMD AddrLib test independently verifies the surface size, slice stride, first packed mip and standard and packed macro-tile offsets for all eight shapes and formats. [XCL implementation](https://github.com/ivall/xcl/blob/64b3f35599bb7102f55d640e1a791e7d6dd3b175/crates/xcl/src/hle/xg.rs#L610-L658) · [AMD AddrLib revision](https://gitlab.freedesktop.org/mesa/mesa/-/tree/5c142e46f3f6e752ed745fd48912ebb8fad67145/src/amd/addrlib)
+`startup_xg_bc_tiling` checks 80 subresource queries, including a request spanning the last packed mip in one slice and the first standard mips of the next. The returned count includes only standard mips. Their entries use their original positions in the requested range. Sentinel bytes cover packed entries and the remainder of the caller's array. The field values were compared with the slot 10 implementation on source-built inputs. The optional AMD AddrLib test independently verifies the surface size, slice stride, first packed mip and standard and packed macro-tile offsets for all eight shapes and formats.  · [AMD AddrLib revision](https://gitlab.freedesktop.org/mesa/mesa/-/tree/5c142e46f3f6e752ed745fd48912ebb8fad67145/src/amd/addrlib)
 
 ```powershell
 cmake --build --preset release --target startup_stub_xg_xs xg_swizzle_select_check

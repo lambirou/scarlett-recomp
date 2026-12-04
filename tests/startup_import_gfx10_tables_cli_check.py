@@ -566,7 +566,7 @@ class ImportGfx10TablesNegativeAndMutationTests(unittest.TestCase):
                 (
                     "drop_sha256_check",
                     '    if hashlib.sha256(data).hexdigest() != expected_sha256:\n'
-                    '        raise ValueError("expected victory-shader gfx10/opcodes.rs at 9376fd6")\n',
+                    '        raise ValueError("unexpected GFX10 opcode table revision")\n',
                     "    pass\n",
                     check_drop_sha256,
                 ),

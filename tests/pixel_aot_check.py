@@ -4520,7 +4520,7 @@ def check_mad_literal_draw(directory, compiler, renderer, backend):
 
 # v_mullit_f32 is "multiply for lighting": D = S0 * S1, never S0 * S1 + S2. The AMD RDNA 2 ISA (VOP3
 # opcode 336) gives D = S0 * S1 with "0.0 * x = 0.0" and special INF/NaN/overflow rules. The AMD RDNA 3
-# pseudocode, RPCSX's rdna.glsl and the gfx1030/gfx1036 hardware measurements behind AnyPS5 and xcl add
+# pseudocode, external emulator's rdna.glsl and the gfx1030/gfx1036 hardware measurements behind external project and compatibility layer add
 # the gate: S1 = -FLT_MAX, -Inf or NaN, or S2 <= +0 or NaN gives -FLT_MAX; otherwise a zero S0 or S1
 # gives +0. S2 is a gate, not an addend. The four channels read S1 and S2 independently, then apply a
 # source negation or absolute value, so a lowering that drops the gate, reads the wrong source or applies

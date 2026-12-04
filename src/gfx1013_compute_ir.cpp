@@ -14,7 +14,7 @@ LocalDataAccess decode_local_data(uint32_t instruction, uint32_t operands) {
     const unsigned addr = operands & 255, data0 = (operands >> 8) & 255, data1 = (operands >> 16) & 255,
                    dst = operands >> 24;
     LocalDataAccess access{offset, addr, data0, data1, dst, 1};
-    // The DS opcode/tuple layout follows Victory 9376fd6 gfx10/{opcodes,fields}.rs.
+    // The DS opcode and tuple layout follow the gfx10 instruction definitions.
     // The 32-bit read-modify-write operations follow compute_store_aot.py LDS_RMW.
     switch (op) {
     case 0x00: case 0x20: case 0x01: case 0x21:

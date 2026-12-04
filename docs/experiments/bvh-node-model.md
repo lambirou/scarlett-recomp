@@ -67,7 +67,7 @@ These choices follow Mesa RADV's MIT-licensed software emulation and the
 RDNA 2 ISA descriptor tables. They are a CPU model, not a native measurement:
 hardware rounding, which of two equally near boxes is returned first, and the
 exact edge case remain assumptions. No code is copied from the GPL-3.0
-VIctory reference.
+independent implementation.
 
 ## Witness set
 

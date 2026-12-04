@@ -1,4 +1,4 @@
-// Source-built XCL-10 compute list probe. One structured UAV table entry and two root
+// Source-built console probe 10 compute list probe. One structured UAV table entry and two root
 // constants select a contiguous word range and an addend for each dispatch.
 RWStructuredBuffer<uint> targetWords : register(u0);
 

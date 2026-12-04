@@ -51,7 +51,7 @@ class BlockChecks(unittest.TestCase):
         changed = mode6.BLOCK[:-1] + bytes([mode6.BLOCK[-1] & 0x0f])
         self.assertEqual(decode(changed), mode6.RGBA[:-4] + bytes((197, 71, 41, 25)))
 
-    @unittest.skipUnless(os.environ.get("BCPACK_REFERENCE_TOOLS"), "optional Leonida reference decoder")
+    @unittest.skipUnless(os.environ.get("BCPACK_REFERENCE_TOOLS"), "optional local reference decoder")
     def test_bcpack_mode6_strict_reference(self):
         subprocess.run([sys.executable, "-B", mode6.__file__, os.environ["BCPACK_REFERENCE_TOOLS"]], check=True)
 

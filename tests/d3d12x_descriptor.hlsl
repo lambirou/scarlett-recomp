@@ -1,4 +1,4 @@
-// Source-built XCL-09 table probe: one CBV, SRV, UAV and sampler descriptor table.
+// Source-built console probe 09 table probe: one CBV, SRV, UAV and sampler descriptor table.
 cbuffer Factor : register(b0)
 {
     float4 factor;

@@ -163,5 +163,5 @@ complete translation.
 - Issue #2413 and its comments, especially the T6/T7 wave and dead-scalar slices.
 - `docs/experiments/startup-mesh57-wave-block.md`, `startup-mesh57-dead-block-scalar.md`.
 - `tools/startup/gfx2hlsl.py`: `inspect_mesh57_request`, `translate_mesh57`, `MeshPixelStage`.
-- The public design description of DexNom/VIctory's mesh emitter and diff tests (GPL-3.0; read-only,
+- The public design description of external design's mesh emitter and diff tests (GPL-3.0; read-only,
   no code copied).

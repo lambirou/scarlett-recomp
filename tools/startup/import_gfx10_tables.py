@@ -1,4 +1,4 @@
-"""Regenerate the C++ GFX10 name tables from the pinned Mesa-derived Victory tables."""
+"""Regenerate the C++ GFX10 name tables from a pinned opcode table."""
 import argparse
 import hashlib
 import os
@@ -69,7 +69,7 @@ def generate(source, expected_sha256=SHA256):
     _validate_source_file(source_path)
     data = source_path.read_bytes().replace(b"\r\n", b"\n")
     if hashlib.sha256(data).hexdigest() != expected_sha256:
-        raise ValueError("expected victory-shader gfx10/opcodes.rs at 9376fd6")
+        raise ValueError("unexpected GFX10 opcode table revision")
     rust = data.decode("utf-8")
     marker = "// Each table"
     marker_idx = rust.find(marker)
@@ -103,7 +103,7 @@ def generate(source, expected_sha256=SHA256):
                    for i in range(offset, min(offset + 4, max(entries) + 1))]
             out.append("    " + ", ".join(row) + ",")
         out.append("};\n")
-    print(f"Imported {total} Mesa/Victory entries and {extra} X2W additions")
+    print(f"Imported {total} opcode entries and {extra} X2W additions")
     return "\n".join(out)
 
 

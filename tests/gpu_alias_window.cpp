@@ -1,4 +1,4 @@
-// XCL-11: a title graphics allocation used as a buffer window at its console address.
+// console probe 11: a title graphics allocation used as a buffer window at its console address.
 //
 // On the console a graphics allocation's CPU pointer is also its GPU virtual address. On desktop
 // D3D12 the CPU pointer and the driver-chosen GPU virtual address differ, so era_gpu_alias opens

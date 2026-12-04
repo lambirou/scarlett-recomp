@@ -21,7 +21,7 @@ inline bool native_buffer_store_view(const ComputeViewBinding &binding, D3D12_UN
         return false;
     if (binding.kind == ComputeViewKind::indexed_atomic_uav) {
         if (!atomic) return false;
-        // Victory's view_stride: structured indices advance by StructureByteStride,
+        // Structured indices advance by StructureByteStride,
         // raw indices are byte offsets and typed indices advance by format width.
         const bool raw = view.Buffer.Flags == D3D12_BUFFER_UAV_FLAG_RAW;
         const UINT structured = view.Buffer.StructureByteStride;

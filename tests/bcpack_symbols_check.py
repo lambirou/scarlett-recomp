@@ -106,7 +106,7 @@ class SymbolChecks(unittest.TestCase):
 
     def test_sixteen_lane_mode6_entropy(self):
         # Existing public synthetic packet from issue #442. These symbols were
-        # cross-checked with Leonida 6a6704d's decode_lanes, which also rebuilds
+        # cross-checked with optional reference tools 6a6704d's decode_lanes, which also rebuilds
         # the issue's known mode-6 block exactly without provisional history.
         widths = [4, 4, 8, 8, 8, 8, 8, 7, 7, 5, 6, 8, 8, 8, 8, 5]
         expected = [[0, 0], [0, 0], [117, 223], [70, 95], [40, 75], [24, 124],

@@ -1,4 +1,4 @@
-// Source-built XCL-10 fixture for a compute command list recorded through the XCL-08 device.
+// Source-built console probe 10 fixture for a compute command list recorded through the console probe 08 device.
 // D3D12Xbox publishes no command-list creation or recording export. The fixture creates the
 // device through d3d12_xs.dll!D3D12XboxCreateDevice and records with the documented desktop
 // ID3D12Device::CreateCommandList / ID3D12GraphicsCommandList methods on that device.
