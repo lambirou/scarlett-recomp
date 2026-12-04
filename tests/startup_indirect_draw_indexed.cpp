@@ -5625,7 +5625,7 @@ int main(int argc, char** argv) try
             return run(device.Get(), guest.Get(), writer.Get(), work.Get(), root.Get(), pso.Get(), signature.Get(),
                        DrawKind::mesh, false, input_stream_unmapped ? Refusal::mesh86_input_unmapped : Refusal::none,
                        label, nullptr, false, nullptr, false, false, no_pixel ? 0 : 3, no_pixel, false, nullptr, nullptr,
-                       depth_pixel, 0, nullptr, nullptr, nullptr, nullptr, Mesh57Input::ordinary, false,
+                       depth_pixel, 0, nullptr, nullptr, nullptr, Mesh57Input::ordinary, false,
                        false, nullptr, nullptr, true, input_stream_zero, input_stream_unmapped);
         };
         const bool ok = input_stream ? verify_stream(input_stream_zero ? "Mesh86 empty input stream" :
