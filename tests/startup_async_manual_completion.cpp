@@ -24,7 +24,7 @@
 // XAsyncComplete       https://learn.microsoft.com/en-us/gaming/gdk/docs/reference/system/xasyncprovider/functions/xasynccomplete
 // XTaskQueueDispatch   https://learn.microsoft.com/en-us/gaming/gdk/docs/reference/system/xtaskqueue/functions/xtaskqueuedispatch
 // XTaskQueueCreate     https://learn.microsoft.com/en-us/gaming/gdk/docs/reference/system/xtaskqueue/functions/xtaskqueuecreate
-// Async interface slot numbers: 
+// Async interface slot numbers:
 #include <windows.h>
 
 #include <array>
